@@ -1,0 +1,31 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>glyph sheet</title>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,700..900;1,8..60,600..800&display=swap" rel="stylesheet">
+<style>body{margin:0;background:#f4f4f1}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import { METERS, Chart, parseCell } from '../js/rhythm.js';
+import { Engraver, layoutBar } from '../js/notation.js';
+const q = new URLSearchParams(location.search);
+const sp = +(q.get('sp') || 22);
+const meter = METERS[q.get('meter') || '4/4'];
+const cells = (q.get('cells') || 'qr|er|sr|t t s e|q|e e|s e.|[3 e e e]|h.|w|hr|wr').split('|');
+const cv = document.getElementById('c'); const ctx = cv.getContext('2d'); const dpr = devicePixelRatio || 1;
+const W = innerWidth; const cols = +(q.get('cols') || 4); const cw = W / cols; const ch = sp * 9;
+const rows = Math.ceil(cells.length / cols);
+cv.width = W * dpr; cv.height = rows * ch * dpr; cv.style.width = W + 'px'; cv.style.height = rows * ch + 'px';
+await document.fonts.ready;
+const eng = new Engraver(); eng.begin(ctx, dpr); ctx.setTransform(dpr,0,0,dpr,0,0);
+const ink = '#141414'; const paint = () => ({ c: ink, a: 1, s: 1 }); const seg = () => ({ c: ink, a: 1 });
+cells.forEach((src, i) => {
+  const chart = new Chart({ meter, bpm: 80, seed: 1 });
+  const c = parseCell(src); chart.addBar([{ ...c, beats: c.ticks / meter.beatTicks }], 80);
+  const bar = chart.bars[0]; bar.ticks = c.ticks; layoutBar(bar, chart.meter);
+  const x0 = (i % cols) * cw, y0 = Math.floor(i / cols) * ch + ch * 0.62;
+  const ppt = (cw - 4 * sp) / Math.max(c.ticks, meter.beatTicks);
+  eng.setScale(sp, ppt);
+  ctx.globalAlpha = 0.5; ctx.fillStyle = ink; ctx.fillRect(x0 + 8, y0 - 0.06 * sp, cw - 16, 0.12 * sp); ctx.globalAlpha = 1;
+  eng.drawBar(ctx, bar, x0 + 2 * sp, y0, paint, seg, { ink, barline: false });
+  ctx.font = '11px sans-serif'; ctx.fillStyle = '#888'; ctx.fillText(src, x0 + 10, Math.floor(i / cols) * ch + 14);
+});
+</script></body></html>

@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>glyph test</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,700..900;1,8..60,600..800&display=swap" rel="stylesheet">
+<style>body{margin:0;background:#f4f4f1}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import { CHAPTERS, vocabFor } from '../js/levels.js';
+import { METERS, buildChart, Chart, parseCell } from '../js/rhythm.js';
+import { Engraver, layoutBar } from '../js/notation.js';
+const params = new URLSearchParams(location.search);
+const sp = +(params.get('sp') || 14);
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const dpr = devicePixelRatio || 1;
+const W = innerWidth, rowH = sp * 11;
+const rows = [];
+// a showcase row with every glyph kind
+const show = new Chart({ meter: METERS['4/4'], bpm: 80, seed: 1 });
+for (const s of ['q qr e e er e', 's s s s e. s s e. [3 e e e]', '[5 s s s s s] [6 s s s s s s] t t s e s. t e', 'h. q.r', 'w', 'hr q. e', 'e q e e e~ e e', '[3 q e] [3 e er e] sr s sr s sr sr e', '[3 q q q] [5 sr s s sr s] er [3 s s s]']) {
+  const cells = [parseCell(s)];
+  try { show.addBar(cells.map(c=>({...c, beats: c.ticks/840})), 80); } catch(e){console.error(e)}
+}
+show.bars.forEach(b => layoutBar(b, show.meter));
+rows.push({ label: 'showcase', chart: show });
+for (const ch of CHAPTERS) {
+  const mk = ch.meters[0];
+  const chart = buildChart({ vocab: vocabFor(ch, mk), meter: METERS[mk], bpm: ch.bpm, bars: 4, seed: 7 + ch.index });
+  chart.bars.forEach(b => layoutBar(b, chart.meter));
+  rows.push({ label: ch.name, chart });
+}
+cv.width = W * dpr; cv.height = rows.length * rowH * 1.0 * dpr + 40 * dpr;
+cv.style.width = W + 'px'; cv.style.height = (rows.length * rowH + 40) + 'px';
+await document.fonts.ready;
+const eng = new Engraver();
+ctx.setTransform(dpr,0,0,dpr,0,0);
+const ink = '#141414';
+const paint = () => ({ c: ink, a: 1, s: 1, dy: 0 });
+const seg = () => ({ c: ink, a: 1 });
+eng.begin(ctx, dpr);
+rows.forEach((r, i) => {
+  const y0 = i * rowH + rowH * 0.62;
+  const ticks = r.chart.totalTicks;
+  const ppt = (W - 12 * sp - 40) / ticks;
+  eng.setScale(sp, ppt);
+  const ox = 12 * sp;
+  ctx.fillStyle = ink; ctx.globalAlpha = 0.85;
+  ctx.fillRect(20, y0 - 0.06 * sp, W - 40, 0.12 * sp);
+  ctx.globalAlpha = 1;
+  ctx.font = '12px sans-serif'; ctx.fillText(r.label, 20, y0 - 5 * sp);
+  eng.drawHeader(ctx, r.chart.meter, ox, y0, ink);
+  for (const b of r.chart.bars) eng.drawBar(ctx, b, ox, y0, paint, seg, { ink, guides: true, beatTicks: r.chart.meter.beatTicks });
+});
+eng.end(ctx);
+</script></body></html>
