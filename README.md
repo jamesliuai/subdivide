@@ -27,8 +27,8 @@ cd subdivide
 python3 -m http.server 5174
 ```
 
-Then open <http://localhost:5174>. Since it's a static site, GitHub Pages can
-host it as is: Settings → Pages → Deploy from a branch → `main`, `/ (root)`.
+Then open <http://localhost:5174>. It's a static site with no build step, so
+any static host can serve the folder as it is.
 
 ## Modes
 
