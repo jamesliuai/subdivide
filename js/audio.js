@@ -329,6 +329,15 @@ function retune(p, r) {
   };
 }
 
+// The takes of each tap sound: four hits a little apart in pitch, and two
+// muffled ones for a tap with no note.
+const HIT_TUNES = [0.97, 0.99, 1.01, 1.03];
+const WRONG_TUNES = [0.98, 1.02];
+// Takes made ahead of time are rendered at this rate. Before the first key
+// press there is no audio context to ask for its own, and playback resamples
+// them anyway, since each hit is nudged ±1.5% in pitch.
+const PCM_RATE = 48000;
+
 export class AudioEngine {
   constructor() {
     this.ctx = null;
@@ -336,6 +345,42 @@ export class AudioEngine {
     this.ready = false;
     this.vol = { metronome: 0.8, taps: 0.8 };
     this._takes = new Map(); // tap sound -> { hits, wrong, last }
+    this._pcm = new Map(); // tap sound -> its takes as samples, made ahead of time
+  }
+
+  /**
+   * Synthesise every tap sound's takes in idle moments after the page loads,
+   * `first` first, one take at a time, so that neither the first key press
+   * nor picking another sound in Settings has to wait for them. While
+   * `canWork()` says no (during a round), it waits.
+   */
+  prepare(first, canWork = () => true) {
+    const names = Object.keys(TAPS);
+    if (TAPS[first]) names.sort((a, b) => (b === first) - (a === first));
+    const jobs = [];
+    for (const name of names) {
+      const p = TAPS[name];
+      const pcm = { hits: [], wrong: [], done: false };
+      this._pcm.set(name, pcm);
+      // a sound already made at a key press needs nothing more
+      const job = (make) => () => this._takes.has(name) || make();
+      for (const r of HIT_TUNES) jobs.push(job(() => pcm.hits.push(renderTap(PCM_RATE, retune(p, r)))));
+      for (const r of WRONG_TUNES) jobs.push(job(() => pcm.wrong.push(renderTap(PCM_RATE, muffle(retune(p, r))))));
+      jobs.push(() => {
+        pcm.done = pcm.hits.length === HIT_TUNES.length && pcm.wrong.length === WRONG_TUNES.length;
+        if (this._takes.has(name)) this._pcm.delete(name);
+      });
+    }
+    const idle = window.requestIdleCallback
+      ? (fn) => requestIdleCallback(fn, { timeout: 400 })
+      : (fn) => setTimeout(() => fn({ timeRemaining: () => 8, didTimeout: false }), 30);
+    const work = (deadline) => {
+      if (!canWork()) return void setTimeout(() => idle(work), 300);
+      do jobs.shift()();
+      while (jobs.length && deadline.timeRemaining() > 6);
+      if (jobs.length) idle(work);
+    };
+    idle(work);
   }
 
   init() {
@@ -357,8 +402,8 @@ export class AudioEngine {
     this.bus = ctx.createGain();
     this.bus.connect(comp);
 
+    // its impulse is built later, by ensureReverb, only if Melody is used
     this.reverb = ctx.createConvolver();
-    this.reverb.buffer = this._impulse(2.6, 2.4);
     this.reverbOut = ctx.createGain();
     this.reverbOut.gain.value = 0.5;
     this.reverb.connect(this.reverbOut).connect(comp);
@@ -387,6 +432,14 @@ export class AudioEngine {
     this.applyVolumes();
     this.ready = true;
     return ctx;
+  }
+
+  /** The reverb colours only Melody's marimba and chords, and building it
+   * stalls the page for a moment, so it's built the first time Melody is
+   * chosen or played, never in the middle of a round. */
+  ensureReverb() {
+    if (!this.ctx || this.reverb.buffer) return;
+    this.reverb.buffer = this._impulse(2.6, 2.4);
   }
 
   applyVolumes() {
@@ -481,6 +534,7 @@ export class AudioEngine {
   /** Marimba-ish mallet note. */
   pluck(midi, when = 0, vel = 0.8, length = 0.5, accent = 0) {
     const ctx = this.ctx;
+    this.ensureReverb();
     when = Math.max(when, ctx.currentTime);
     const f = mtof(midi);
     const decay = Math.min(2.4, 0.55 + length * 0.9);
@@ -557,21 +611,24 @@ export class AudioEngine {
     let t = this._takes.get(name);
     if (!t && this.ctx) {
       const ctx = this.ctx;
-      const buffer = (preset) => {
-        const [l, r] = renderTap(ctx.sampleRate, preset);
-        const b = ctx.createBuffer(2, l.length, ctx.sampleRate);
+      const buffer = ([l, r], rate) => {
+        const b = ctx.createBuffer(2, l.length, rate);
         b.copyToChannel(l, 0);
         b.copyToChannel(r, 1);
         return b;
       };
       const p = TAPS[name];
+      const pcm = this._pcm.get(name);
+      // made ahead of time if prepare() has got to it; otherwise made now
+      const make = (tune, wrong) => buffer(renderTap(ctx.sampleRate, wrong ? muffle(retune(p, tune)) : retune(p, tune)), ctx.sampleRate);
       t = {
         p,
-        hits: [0.97, 0.99, 1.01, 1.03].map((r) => buffer(retune(p, r))),
-        wrong: [0.98, 1.02].map((r) => buffer(muffle(retune(p, r)))),
+        hits: pcm?.done ? pcm.hits.map((x) => buffer(x, PCM_RATE)) : HIT_TUNES.map((r) => make(r, false)),
+        wrong: pcm?.done ? pcm.wrong.map((x) => buffer(x, PCM_RATE)) : WRONG_TUNES.map((r) => make(r, true)),
         last: -1,
       };
       this._takes.set(name, t);
+      if (pcm?.done) this._pcm.delete(name); // the buffers hold their own copy
     }
     return t;
   }

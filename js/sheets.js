@@ -18,14 +18,19 @@ function fit(canvas) {
   return { ctx, w, h, dpr };
 }
 
+// A long Endless run would need a transcript canvas taller than browsers
+// allow, and more memory than a phone has. Past this height it shows the most
+// recent bars, and past this many pixels it draws them a little less sharp.
+const MAX_TRANSCRIPT_H = 12000; // CSS px
+const MAX_TRANSCRIPT_PX = 8e6; // canvas pixels
+
 /** Every bar you just played, wrapped into lines, coloured by how you played it. */
 export function drawTranscript(canvas, chart, rgb) {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
   const w = canvas.clientWidth;
   const sp = clamp(w / 120, 5.5, 8);
   const ink = rgba(rgb.ink);
   const meter = chart.meter;
-  const bars = chart.bars.filter((b) => b.notes.length === 0 || b.notes.some((n) => n.state !== 0) || b.items.some((i) => i.state !== 0));
+  let bars = chart.bars.filter((b) => b.notes.length === 0 || b.notes.some((n) => n.state !== 0) || b.items.some((i) => i.state !== 0));
   if (!bars.length) {
     canvas.style.height = '0px';
     return;
@@ -37,8 +42,11 @@ export function drawTranscript(canvas, chart, rgb) {
   const perRow = Math.max(1, Math.floor(usable / (meter.barTicks * ppt)));
   ppt = usable / (perRow * meter.barTicks);
   const rowH = 10.5 * sp;
+  const maxRows = Math.max(1, Math.floor((MAX_TRANSCRIPT_H - 2 * sp) / rowH));
+  if (bars.length > maxRows * perRow) bars = bars.slice(bars.length - maxRows * perRow);
   const rows = Math.ceil(bars.length / perRow);
   const h = rows * rowH + 2 * sp;
+  const dpr = Math.min(2, window.devicePixelRatio || 1, Math.sqrt(MAX_TRANSCRIPT_PX / (w * h)));
   canvas.style.height = h + 'px';
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);

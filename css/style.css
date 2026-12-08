@@ -126,6 +126,10 @@ input:focus-visible {
     visibility 0s linear 0.28s;
 }
 
+.screen:focus {
+  outline: none; /* focused only so that Tab starts inside it */
+}
+
 .screen.on {
   opacity: 1;
   visibility: visible;
@@ -224,8 +228,51 @@ input:focus-visible {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 14px 30px;
+  gap: 10px 6px;
   margin-top: 34px;
+}
+
+/* In a row of actions every button has the same box, and the fill sits on
+   the one Enter presses: the first, until ← → or Tab move it. */
+.actions button {
+  padding: 14px 22px 15px;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: underline transparent;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 5px;
+  transition:
+    background-color 0.18s,
+    color 0.18s,
+    text-decoration-color 0.2s,
+    transform 0.25s var(--snap);
+}
+
+.actions .start {
+  padding: 14px 30px 15px;
+}
+
+.actions .start:not(.sel) {
+  background: none;
+  color: var(--ink-2);
+}
+
+.actions button:not(.sel):hover {
+  color: var(--ink);
+  text-decoration-color: currentColor;
+  transform: none;
+}
+
+.actions .sel,
+.actions .sel:hover {
+  background: var(--ink);
+  color: var(--bg);
+  text-decoration-color: transparent;
+}
+
+/* the fill already shows where the keyboard is */
+.actions button.sel:focus-visible {
+  outline: none;
 }
 
 .keys {
@@ -847,6 +894,31 @@ input:focus-visible {
 .rows {
   max-width: 580px;
   border-top: 1px solid var(--hair);
+}
+
+/* With ↑ ↓, a notehead in the margin marks the setting ← → will change. */
+#settings .sheet {
+  position: relative;
+}
+
+.set-mk {
+  left: max(3px, calc(var(--pad) - 25px));
+  width: 13px;
+  height: 9.4px;
+  margin-top: -4.7px;
+  opacity: 0;
+  transition:
+    transform 0.26s var(--snap),
+    opacity 0.2s;
+}
+
+#settings.kb .set-mk {
+  opacity: 1;
+}
+
+/* the marker shows which row; the control's own ring would say it twice */
+#settings.kb .row :focus-visible {
+  outline: none;
 }
 
 .row {

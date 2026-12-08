@@ -98,8 +98,8 @@ tempo yourself.
 | Switch between Play and Learn | ← →, or P and L | tap the tab |
 | Start | Enter or Space | Start |
 | Chapter tempo (Learn) | `-` and `=`, with Shift for steps of 1 | − and + |
-| Settings | S | Settings |
-| After a round | Enter for the next round, R for the same rhythm, Esc for the menu | the buttons |
+| Settings | S, then ↑ ↓ to choose a setting and ← → to change it | Settings |
+| Paused, or after a round | ← → to choose a button and Enter to press it; R for the same rhythm again, Esc for the menu | the buttons |
 
 The game also pauses itself when you switch tabs or windows.
 

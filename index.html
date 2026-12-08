@@ -18,12 +18,22 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="css/style.css" />
+    <!-- every module at once, rather than three round trips as the imports are found -->
+    <link rel="modulepreload" href="js/main.js" />
+    <link rel="modulepreload" href="js/game.js" />
+    <link rel="modulepreload" href="js/audio.js" />
+    <link rel="modulepreload" href="js/notation.js" />
+    <link rel="modulepreload" href="js/rhythm.js" />
+    <link rel="modulepreload" href="js/levels.js" />
+    <link rel="modulepreload" href="js/sheets.js" />
+    <link rel="modulepreload" href="js/storage.js" />
+    <link rel="modulepreload" href="js/util.js" />
   </head>
   <body data-screen="menu">
     <canvas id="stage" aria-label="Scrolling rhythm score"></canvas>
 
     <!-- menu -->
-    <section id="menu" class="screen" aria-label="Menu" data-tab="play">
+    <section id="menu" class="screen" aria-label="Menu" data-tab="play" tabindex="-1">
       <header class="top">
         <h1 class="wordmark" aria-label="subdivide">subd<span class="i">ı</span>v<span class="i">ı</span>de</h1>
         <nav class="tabs" role="tablist" aria-label="Mode">
@@ -72,7 +82,7 @@
           <button class="link" data-act="restart">Restart</button>
           <button class="link" data-act="quit">Menu</button>
         </div>
-        <p class="keys">Space resumes, R restarts, Esc goes to the menu.</p>
+        <p class="keys">← → to choose, Space or Enter to go. R restarts, Esc goes to the menu.</p>
       </div>
     </section>
 
@@ -101,7 +111,7 @@
           <button class="link" data-act="retry">Same rhythm</button>
           <button class="link" data-act="quit">Menu</button>
         </div>
-        <p class="keys">Enter continues, R plays the same rhythm again, Esc goes to the menu.</p>
+        <p class="keys">← → to choose, Enter to go. R plays the same rhythm again, Esc goes to the menu.</p>
 
         <div class="r-block">
           <h3 class="r-label">Timing</h3>
@@ -116,8 +126,9 @@
     </section>
 
     <!-- settings -->
-    <section id="settings" class="screen veil solid scroll" aria-label="Settings">
+    <section id="settings" class="screen veil solid scroll" aria-label="Settings" tabindex="-1">
       <div class="sheet">
+        <i class="marker set-mk" aria-hidden="true"></i>
         <h2 class="big">Settings</h2>
         <div class="rows">
           <label class="row"><span>Metronome</span><input type="checkbox" data-set="metronome" /></label>
@@ -148,6 +159,7 @@
           <button class="start" data-act="close-settings">Done</button>
           <button class="link quiet" data-act="reset">Reset scores</button>
         </div>
+        <p class="keys">↑ ↓ to choose a setting, ← → to change it, Esc closes.</p>
       </div>
     </section>
 

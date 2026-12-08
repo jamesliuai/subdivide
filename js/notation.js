@@ -266,15 +266,17 @@ export function layoutBar(bar, meter) {
 
 export class Engraver {
   constructor() {
-    this.sp = 12;
-    this.ppt = 0.25; // px per tick
     this.g = glyphs();
     this.digitFont = '"Source Serif 4", Georgia, "Times New Roman", serif';
+    this.setScale(12, 0.25); // px per sp, px per tick
   }
 
   setScale(sp, pxPerTick) {
     this.sp = sp;
     this.ppt = pxPerTick;
+    // made here, not on every frame
+    this.tupletFont = `italic 700 ${1.45 * sp}px ${this.digitFont}`;
+    this.meterFont = `800 ${2.5 * sp}px ${this.digitFont}`;
   }
 
   x(tick, ox) {
@@ -437,7 +439,7 @@ export class Engraver {
 
     // tuplet numbers / brackets
     if (lay.tuplets.length) {
-      ctx.font = `italic 700 ${1.45 * sp}px ${this.digitFont}`;
+      ctx.font = this.tupletFont;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const tp of lay.tuplets) {
@@ -471,7 +473,7 @@ export class Engraver {
     ctx.fillRect(cx - 0.5 * sp, y0 - 1 * sp, 0.36 * sp, 2 * sp);
     ctx.fillRect(cx + 0.14 * sp, y0 - 1 * sp, 0.36 * sp, 2 * sp);
     const tx = xStart - 3.9 * sp;
-    ctx.font = `800 ${2.5 * sp}px ${this.digitFont}`;
+    ctx.font = this.meterFont;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
     ctx.fillText(String(meter.num), tx, y0 - 0.12 * sp);

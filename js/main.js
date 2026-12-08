@@ -43,6 +43,7 @@ const ui = {
   last: null, // how to replay the last chart
   result: null,
   hintTimer: 0,
+  setRow: -1, // the setting chosen with ↑ ↓, or -1 when Settings is used by pointer or Tab
 };
 const cur = () => ui.sel[ui.tab];
 
@@ -83,7 +84,8 @@ function unlock() {
   audio.init();
   audio.resume();
   applyVolumes();
-  audio.takes(S.tapSound); // synthesise the tap sound now, not on the first tap
+  if (S.tapSound === 'melody') audio.ensureReverb();
+  audio.takes(S.tapSound); // made ahead of time by audio.prepare, so this is quick
 }
 
 function applyVolumes() {
@@ -106,13 +108,65 @@ function setScreen(name) {
   ui.screen = name;
   document.body.dataset.screen = name;
   for (const id of ['menu', 'pause', 'results']) $('#' + id).classList.toggle('on', id === name);
+  if (name === 'pause' || name === 'results') pick(0, { sound: false });
+  else if (name === 'menu') $('#menu').focus({ preventScroll: true }); // so Tab starts from the top of the menu
+  else document.activeElement?.blur?.(); // nothing left focused behind the score
 }
 
 function openModal(name) {
   ui.modal = name;
   $('#settings').classList.toggle('on', name === 'settings');
   $('#calib').classList.toggle('on', name === 'calib');
+  // Settings starts with no control focused, so the first ↓ goes to its first
+  // row and Enter presses Done; closing it hands Tab back to the menu
+  if (name === 'settings') $('#settings').focus({ preventScroll: true });
+  else if (!name && ui.screen === 'menu') $('#menu').focus({ preventScroll: true });
+  else if (!name) document.activeElement?.blur?.();
+  if (name) pick(0, { sound: false, focus: name === 'calib' });
 }
+
+// ---------------------------------------------------------------------------
+// action rows: the filled button is the one Enter presses; ← → move the fill
+
+/** The action row showing now: pause, results, settings or calibration. */
+function actionRow() {
+  const host = ui.modal ? $('#' + ui.modal) : ui.screen === 'pause' || ui.screen === 'results' ? $('#' + ui.screen) : null;
+  return host && $('.actions', host);
+}
+
+const rowButtons = () => {
+  const row = actionRow();
+  return row ? [...row.querySelectorAll('button')].filter((b) => !b.hidden) : [];
+};
+const pickedIndex = () => rowButtons().findIndex((b) => b.classList.contains('sel'));
+
+/** Fill button i of the action row (and give it focus, for screen readers). */
+function pick(i, { sound = true, focus = true } = {}) {
+  const row = actionRow();
+  const bs = rowButtons();
+  if (!bs.length) return;
+  i = clamp(i, 0, bs.length - 1);
+  const was = pickedIndex();
+  for (const b of row.querySelectorAll('button')) b.classList.toggle('sel', b === bs[i]);
+  if (focus) bs[i].focus({ preventScroll: true });
+  if (sound && was >= 0 && i !== was) audio.blip(i * 2, 0.6);
+}
+
+/** Press the filled button. False if there isn't one. */
+function pressPicked() {
+  const b = rowButtons()[pickedIndex()];
+  if (!b) return false;
+  b.click();
+  return true;
+}
+
+// Tab moves the fill along with the focus
+document.addEventListener('focusin', (e) => {
+  const b = e.target;
+  if (b.tagName !== 'BUTTON' || b.classList.contains('sel') || !b.parentElement?.classList.contains('actions')) return;
+  const i = rowButtons().indexOf(b);
+  if (i >= 0) pick(i, { sound: false, focus: false });
+});
 
 function goMenu() {
   setScreen('menu');
@@ -324,14 +378,31 @@ function layoutDemo(snap = false) {
   game.demoAlpha = fits ? DEMO_ALPHA : 0;
 }
 
+// Was the focus moved with the keyboard (Tab), or by a click? A click focuses
+// a button too, and once any key is pressed the browser styles it as if Tab
+// had put it there, so this remembers which kind of input came last.
+let lastInput = 'pointer';
+let focusByKey = false;
+window.addEventListener('keydown', () => (lastInput = 'key'), true);
+window.addEventListener('pointerdown', () => (lastInput = 'pointer'), true);
+document.addEventListener('focusin', () => (focusByKey = lastInput === 'key'), true);
+const kbFocused = (el) => focusByKey && el === document.activeElement;
+
+/** When Tab has put the focus in the list, it stays on the chosen item. */
+function followFocus() {
+  if (document.activeElement?.closest?.('#list')) $(`#list .item[data-i="${cur()}"]`)?.focus({ preventScroll: true });
+}
+
 function menuKey(e) {
   const k = e.key;
   if (k === 'ArrowDown') {
     e.preventDefault();
     select(cur() + 1);
+    followFocus();
   } else if (k === 'ArrowUp') {
     e.preventDefault();
     select(cur() - 1);
+    followFocus();
   } else if (k === 'ArrowRight' || k === 'ArrowLeft') {
     e.preventDefault();
     setTab(k === 'ArrowRight' ? 'learn' : 'play');
@@ -340,6 +411,10 @@ function menuKey(e) {
   } else if (k === '-' || k === '_') {
     nudgeTempo(-1, k === '_');
   } else if (k === 'Enter' || k === ' ') {
+    // a button reached with Tab (Settings, a tab, − or +) does what it says;
+    // anywhere else, Enter starts what's chosen
+    const b = e.target.closest?.('button');
+    if (b && !b.classList.contains('item') && kbFocused(b)) return;
     e.preventDefault();
     begin();
   } else if (k.toLowerCase() === 's') {
@@ -350,10 +425,18 @@ function menuKey(e) {
     setTab('learn');
   } else if (/^[1-9]$/.test(k)) {
     select(+k - 1);
+    followFocus();
   } else if (k === '0') {
     select(9);
+    followFocus();
   }
 }
+
+// Tab onto an item chooses it, so Enter starts the item that has the ring
+$('#list').addEventListener('focusin', (e) => {
+  const b = e.target.closest('.item');
+  if (b && kbFocused(b)) select(+b.dataset.i);
+});
 
 // ---------------------------------------------------------------------------
 // play
@@ -398,6 +481,7 @@ async function play(opts) {
   setScreen('play');
   await audio.resume();
   applyVolumes();
+  if (S.tapSound === 'melody') audio.ensureReverb();
   game.demoAlpha = 1;
   game.setStaffY(0.53);
   game.start(opts);
@@ -604,13 +688,120 @@ function nextFromResults() {
 // settings
 
 function openSettings() {
+  leaveSetKeys();
   syncSettingsUI();
   openModal('settings');
 }
 
 function closeSettings() {
+  leaveSetKeys();
   openModal(null);
   if (ui.screen === 'menu') renderMenu(false);
+}
+
+// With the arrow keys, ↑ ↓ choose a setting (a notehead marks it, as in the
+// menu) and ← → change it: a switch goes off and on, a slider steps, a choice
+// moves along. Enter flips a switch or presses a button.
+
+const setItems = () => [...$$('#settings .rows > .row'), $('#settings .actions')];
+
+function setRow(i, animate) {
+  const sheet = $('#settings');
+  const row = setItems()[i];
+  const was = ui.setRow;
+  ui.setRow = i;
+  const target = row.classList.contains('actions') ? rowButtons()[Math.max(0, pickedIndex())] : row.querySelector('input, .seg button.on, button');
+  target?.focus({ preventScroll: true });
+  // the ends scroll all the way, to show the title or the key help as well
+  const last = setItems().length - 1;
+  if (i === 0 || i === last) sheet.scrollTop = i ? sheet.scrollHeight : 0;
+  else row.scrollIntoView({ block: 'nearest' });
+  // level with the setting's name (its first line, when it has a note under it)
+  const mk = $('.set-mk', sheet);
+  const name = row.classList.contains('actions') ? null : row.firstElementChild;
+  const y = name ? name.offsetTop + Math.min(name.offsetHeight, parseFloat(getComputedStyle(name).lineHeight) || 1e9) / 2 : row.offsetTop + row.offsetHeight / 2;
+  mk.style.setProperty('--y', `${y}px`);
+  if (!animate || !sheet.classList.contains('kb')) {
+    // appear in place rather than sliding in from wherever it last was
+    mk.style.transition = 'opacity 0.2s';
+    void mk.offsetWidth;
+    mk.style.transition = '';
+  } else if (i !== was) {
+    mk.classList.remove('land');
+    void mk.offsetWidth;
+    mk.classList.add('land');
+  }
+  sheet.classList.add('kb');
+  if (animate && i !== was) audio.blip(i % 6, 0.5);
+}
+
+function leaveSetKeys() {
+  ui.setRow = -1;
+  $('#settings').classList.remove('kb');
+}
+
+function settingsKey(e) {
+  const k = e.key;
+  if (k === 'Tab') return leaveSetKeys(); // Tab moves focus the usual way, with its ring
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const items = setItems();
+  if (k === 'ArrowDown' || k === 'ArrowUp') {
+    e.preventDefault();
+    unlock();
+    const d = k === 'ArrowDown' ? 1 : -1;
+    let to = ui.setRow + d;
+    if (ui.setRow < 0) {
+      // carry on from wherever Tab or a click left the focus
+      const at = items.findIndex((row) => row.contains(document.activeElement));
+      to = at >= 0 ? at + d : d > 0 ? 0 : items.length - 1;
+    }
+    setRow(clamp(to, 0, items.length - 1), true);
+    return;
+  }
+  const dir = k === 'ArrowRight' ? 1 : k === 'ArrowLeft' ? -1 : 0;
+  if (ui.setRow < 0) {
+    // nothing chosen with the arrows: keys work as they do on any page, and
+    // with no control focused, Enter presses Done
+    if ((k === 'Enter' || k === ' ') && !e.target.closest?.('button, input')) {
+      e.preventDefault();
+      if (!e.repeat) pressPicked();
+    }
+    return;
+  }
+  if (!dir && k !== 'Enter' && k !== ' ') return;
+  e.preventDefault();
+  if (e.repeat && !dir) return;
+  unlock();
+  const row = items[ui.setRow];
+  if (row.classList.contains('actions')) {
+    if (dir) pick(pickedIndex() + dir);
+    else pressPicked();
+    return;
+  }
+  const box = row.querySelector('input[type="checkbox"]');
+  const range = row.querySelector('input[type="range"]');
+  const seg = row.querySelector('[data-seg]');
+  if (box) {
+    const on = dir ? dir > 0 : !box.checked;
+    if (box.checked !== on) {
+      box.checked = on;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  } else if (range) {
+    if (!dir) return;
+    const before = range.value;
+    if (dir > 0) range.stepUp();
+    else range.stepDown();
+    if (range.value !== before) range.dispatchEvent(new Event('input', { bubbles: true }));
+  } else if (seg) {
+    if (!dir) return;
+    const bs = [...seg.querySelectorAll('button')];
+    const j = bs.findIndex((b) => b.classList.contains('on'));
+    const next = bs[clamp(j + dir, 0, bs.length - 1)];
+    if (next === bs[j]) return;
+    next.click();
+    next.focus({ preventScroll: true });
+  } else if (!dir) row.querySelector('button')?.click(); // Calibrate
 }
 
 function syncSettingsUI() {
@@ -692,6 +883,7 @@ function openCalib() {
   $('#c-start').hidden = false;
   $('#c-start').textContent = 'Start';
   $('#c-apply').hidden = true;
+  pick(0, { sound: false }); // now that Start is back, if a run was cut short
   drawCalibScale();
 }
 
@@ -740,6 +932,7 @@ function calibFinish() {
   $('#c-start').textContent = 'Again';
   if (taps.length < 6) {
     $('#c-msg').textContent = 'Not enough taps to measure. Try again.';
+    pick(0, { sound: false });
     return;
   }
   calib.result = Math.round(taps[taps.length >> 1]);
@@ -747,6 +940,7 @@ function calibFinish() {
   $('#c-msg').textContent = 'From your taps:';
   $('#c-result').textContent = Math.abs(ms) < 4 ? 'Right on time' : `${Math.abs(ms)} ms ${ms > 0 ? 'late' : 'early'}`;
   $('#c-apply').hidden = false;
+  pick(0, { sound: false });
 }
 
 function drawCalibScale() {
@@ -785,13 +979,19 @@ function calibApply() {
   S.inputOffset = calib.result | 0;
   store.save();
   syncSettingsUI();
-  openModal('settings');
+  backToSettings();
 }
 
 function calibClose() {
   cancelAnimationFrame(calib.raf);
   calib.running = false;
+  backToSettings();
+}
+
+/** From calibration back to Settings, with the keyboard marker where it was. */
+function backToSettings() {
   openModal('settings');
+  if (ui.setRow >= 0) setRow(ui.setRow, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -820,17 +1020,20 @@ function onKey(e) {
     } else if (calib.running) {
       e.preventDefault();
       if (!e.repeat) calibTap(e.timeStamp);
+    } else if (k === 'ArrowLeft' || k === 'ArrowRight') {
+      e.preventDefault();
+      pick(pickedIndex() + (k === 'ArrowRight' ? 1 : -1));
     } else if (k === 'Enter' || k === ' ') {
       e.preventDefault();
-      calibStart();
+      if (!e.repeat && !pressPicked()) calibStart();
     }
     return;
   }
   if (ui.modal === 'settings') {
-    if (k === 'Escape' || (k.toLowerCase() === 's' && e.target.tagName !== 'INPUT')) {
+    if (k === 'Escape' || (k.toLowerCase() === 's' && e.target.type !== 'text')) {
       e.preventDefault();
       closeSettings();
-    }
+    } else settingsKey(e);
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -843,23 +1046,49 @@ function onKey(e) {
       menuKey(e);
       break;
     case 'pause':
-      if (k === ' ' || k === 'Enter') {
+      if (k === 'ArrowLeft' || k === 'ArrowRight') {
         e.preventDefault();
-        resumeGame();
+        pick(pickedIndex() + (k === 'ArrowRight' ? 1 : -1));
+      } else if (k === ' ' || k === 'Enter') {
+        e.preventDefault();
+        if (!pressPicked()) resumeGame();
       } else if (k.toLowerCase() === 'r') restart();
       else if (k === 'Escape' || k.toLowerCase() === 'q') quitToMenu();
       break;
     case 'results':
-      if (k === 'Enter' || k === ' ') {
+      // ↑ ↓ are left alone: they scroll the results
+      if (k === 'ArrowLeft' || k === 'ArrowRight') {
         e.preventDefault();
-        nextFromResults();
+        pick(pickedIndex() + (k === 'ArrowRight' ? 1 : -1));
+      } else if (k === 'Enter' || k === ' ') {
+        e.preventDefault();
+        if (!pressPicked()) nextFromResults();
       } else if (k.toLowerCase() === 'r') restart();
       else if (k === 'Escape') quitToMenu();
       break;
   }
 }
 
-window.addEventListener('keydown', onKey, true);
+// A Space press handled here mustn't also press the focused button when the
+// key comes back up: Firefox clicks on keyup even if keydown was cancelled.
+let spaceTaken = false;
+window.addEventListener(
+  'keydown',
+  (e) => {
+    onKey(e);
+    if (e.key === ' ') spaceTaken = e.defaultPrevented;
+  },
+  true,
+);
+window.addEventListener(
+  'keyup',
+  (e) => {
+    if (e.key !== ' ' || !spaceTaken) return;
+    spaceTaken = false;
+    e.preventDefault();
+  },
+  true,
+);
 
 $('#stage').addEventListener('pointerdown', (e) => {
   if (ui.screen === 'play' && !ui.modal) {
@@ -867,6 +1096,7 @@ $('#stage').addEventListener('pointerdown', (e) => {
     game.press(e.timeStamp);
   }
 });
+$('#settings').addEventListener('pointerdown', leaveSetKeys);
 $('#calib').addEventListener('pointerdown', (e) => {
   if (calib.running && !e.target.closest('button')) calibTap(e.timeStamp);
 });
@@ -929,6 +1159,8 @@ applyTheme();
 setScreen('menu');
 renderMenu(false);
 layoutDemo(true);
+// Melody's stray taps use the wood; nothing is made during a round
+audio.prepare(S.tapSound === 'melody' ? 'wood' : S.tapSound, () => ui.screen !== 'play');
 document.fonts?.ready.then(() => {
   if (ui.screen !== 'menu') return;
   placeMarker(false);

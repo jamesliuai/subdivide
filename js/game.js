@@ -106,6 +106,11 @@ export class Game {
     this._p = { c: '', a: 1, s: 1, dy: 0 };
     this._s = { c: '', a: 1, f: undefined, under: null };
     this._u = { c: '', a: 1 };
+    // reused every frame, so drawing a frame allocates next to nothing
+    this._barOpts = { ink: '', barPaint: { c: '', a: 0.4 }, guides: false, guideAlpha: 1, beatTicks: 0 };
+    this._barFrom = 0; // first bar that may still be on screen
+    this._disp = null; // the plucked string's shape
+    this._txtCache = {};
     this._frame = this._frame.bind(this);
     this.paint = this.paint.bind(this);
     this.seg = this.seg.bind(this);
@@ -119,8 +124,27 @@ export class Game {
     this.theme = t;
     this.rgb = {};
     for (const k of Object.keys(t)) this.rgb[k] = hexToRgb(t[k]);
-    this.inkStr = rgba(this.rgb.ink);
+    // CSS colour strings, made once here rather than every frame
+    this.str = {};
+    for (const k of Object.keys(t)) this.str[k] = rgba(this.rgb[k]);
+    this.inkStr = this.str.ink;
+    const hits = ['perfect', 'great', 'good'];
+    this.segStr = {};
+    for (const a of hits) {
+      this.segStr[a] = {};
+      for (const b of hits) this.segStr[a][b] = rgba(mixRgb(this.rgb[a], this.rgb[b], 0.5));
+    }
+    this.missSegStr = rgba(mixRgb(this.rgb.ink, this.rgb.miss, 0.5));
     this._grad = null;
+    this._lineGrad = null;
+  }
+
+  /** Theme colour `a` turning into `b`, `k` of the way, as a CSS string. Only
+   * the frames in between make a new string; the two ends are made once. */
+  blend(a, b, k) {
+    if (k >= 1) return this.str[b];
+    if (k <= 0) return this.str[a];
+    return rgba(mixRgb(this.rgb[a], this.rgb[b], k));
   }
 
   resize() {
@@ -139,6 +163,7 @@ export class Game {
     if (this.y0 === undefined || this.state !== 'playing') this.y0 = this.y0Target;
     this.nowX = Math.round(W * (W < 720 ? 0.2 : 0.3));
     this._grad = null;
+    this._lineGrad = null;
     this.updateScale();
     if (this.state !== 'playing') this.render();
   }
@@ -195,6 +220,7 @@ export class Game {
         vocabKey: -1,
         vocab: null,
         barAcc: [],
+        strayAt: 0, // strays before this index are already counted in a bar
       };
       while (chart.bars.length < 3) this.addFlowBar();
     }
@@ -207,6 +233,8 @@ export class Game {
     this.points = 0;
     this.counts = { perfect: 0, great: 0, good: 0, miss: 0 };
     this.strays = 0;
+    this.strayTimes = [];
+    this._barFrom = 0;
     this.combo = 0;
     this.maxCombo = 0;
     this.comboT = -1e9;
@@ -458,7 +486,7 @@ export class Game {
     cur.go('hop', n.tick, vNow, clamp(gap * 0.55, 0.065, 0.15), clamp((distPx / this.sp) * 0.2, 0.35, 2.6));
 
     const col = this.rgb[judge];
-    this.ripples.push({ tick: n.tick, t0: vNow, col, big: judge === 'perfect' });
+    this.ripples.push({ tick: n.tick, t0: vNow, judge, big: judge === 'perfect' });
     const milestone = this.combo > 0 && this.combo % 16 === 0;
     this.waves.push({ tick: n.tick, t0: vNow, amp: (judge === 'perfect' ? 2.4 : 1.6) * (milestone ? 2.2 : 1) * n.velocity });
     if (milestone) this.flashT = vNow;
@@ -491,6 +519,7 @@ export class Game {
       }
     }
     this.taps.push({ tick, t0: vNow, col: this.rgb.miss, judge: 'stray', time: t });
+    this.strayTimes.push(t);
     this.waves.push({ tick, t0: vNow, amp: -2.2, dull: true });
     audio.dud(this.settings.tapSound);
     this.shake(3);
@@ -515,7 +544,9 @@ export class Game {
     if (this.demo) real = now / 1000 - this.songStart;
     else {
       audio.sync();
-      real = audio.heardNow() + VISUAL_LEAD - this.songStart;
+      // the frame's own timestamp, not the moment this code happens to run,
+      // so each frame moves the score by exactly the time between frames
+      real = audio.heardAt(now) + VISUAL_LEAD - this.songStart;
     }
     this.vt = real;
     this.update(real);
@@ -634,7 +665,11 @@ export class Game {
       let pts = 0;
       for (const n of bar.notes) pts += n.state === 1 ? POINTS[n.judge] : 0;
       let strays = 0;
-      for (const tp of this.taps) if (tp.judge === 'stray' && tp.time >= bar.startTime && tp.time < bar.endTime) strays++;
+      const st = this.strayTimes;
+      while (f.strayAt < st.length && st[f.strayAt] < bar.endTime) {
+        if (st[f.strayAt] >= bar.startTime) strays++;
+        f.strayAt++;
+      }
       const denom = bar.notes.length + strays;
       const acc = denom ? pts / denom : 1;
       f.barAcc.push(acc);
@@ -708,36 +743,33 @@ export class Game {
   }
 
   paint(it) {
-    const rgb = this.rgb;
     const src = it.tiedFrom || it;
     const o = this._p;
     const x = this.ox + it.tick * this.eng.ppt;
     o.a = this.fadeAt(x);
     o.s = 1;
     o.dy = 0;
+    o.c = this.inkStr;
     const age = this.vt - src.stateTime;
-    let c = rgb.ink;
     if (!it.rest) {
       if (src.state === 1) {
-        c = mixRgb(rgb.ink, rgb[src.judge], clamp(age / 0.07, 0, 1));
+        o.c = this.blend('ink', src.judge, age / 0.07);
         if (it === src && !this.reduced) o.s = 1 + 0.42 * springKick(age, 4.6, 0.3);
       } else if (src.state === 2) {
-        c = mixRgb(rgb.ink, rgb.miss, clamp(age / 0.1, 0, 1));
+        o.c = this.blend('ink', 'miss', age / 0.1);
         o.dy = 0.32 * this.sp * ease.outCubic(clamp(age / 0.35, 0, 1));
         o.a *= lerp(1, 0.55, clamp(age / 0.6, 0, 1));
       }
     } else if (it.state === 3) {
-      c = mixRgb(rgb.ink, rgb.rest, clamp(age / 0.3, 0, 1));
+      o.c = this.blend('ink', 'rest', age / 0.3);
     } else if (it.state === 2) {
-      c = rgb.miss;
+      o.c = this.str.miss;
       if (!this.reduced) o.s = 1 + 0.3 * springKick(age, 5, 0.3);
     }
-    o.c = c === rgb.ink ? this.inkStr : rgba(c);
     return o;
   }
 
   seg(a, b) {
-    const rgb = this.rgb;
     const sa = a.tiedFrom || a;
     const sb = b.tiedFrom || b;
     const o = this._s;
@@ -746,7 +778,7 @@ export class Game {
     o.under = null;
     if (sa.state === 1 && sb.state === 1) {
       const age = this.vt - sb.stateTime;
-      o.c = rgba(mixRgb(rgb[sa.judge], rgb[sb.judge], 0.5));
+      o.c = this.segStr[sa.judge][sb.judge];
       const k = clamp(age / 0.08, 0, 1);
       if (k < 1) {
         o.f = ease.outCubic(k);
@@ -755,28 +787,47 @@ export class Game {
         this._u.a = o.a;
       }
     } else if (sa.state === 2 || sb.state === 2) {
-      o.c = rgba(mixRgb(rgb.ink, rgb.miss, 0.5));
+      o.c = this.missSegStr;
       o.a *= 0.7;
     } else o.c = this.inkStr;
     return o;
   }
 
-  stringDisp(x) {
-    let d = 0;
+  /**
+   * The plucked string's displacement at x = 0, step, 2 step, … into
+   * this._disp. Each wave is worked out only as far as its front has reached,
+   * and not at all once it has died under a fiftieth of a pixel. Returns
+   * whether anything moves.
+   */
+  stringShape(count, step) {
+    if (!this._disp || this._disp.length < count) this._disp = new Float32Array(count + 64);
+    const d = this._disp;
+    d.fill(0, 0, count);
     const vt = this.vt;
     const ppt = this.eng.ppt;
-    for (let i = 0; i < this.waves.length; i++) {
-      const w = this.waves[i];
+    const reach = this.W * 0.3;
+    let moved = false;
+    for (let j = 0; j < this.waves.length; j++) {
+      const w = this.waves[j];
       const age = vt - w.t0;
       if (age < 0) continue;
-      const dist = Math.abs(x - (this.ox + w.tick * ppt));
-      const front = 1500 * age;
-      if (dist > front) continue;
+      const amp = w.amp * Math.exp(-age * (w.dull ? 9 : 4.2));
+      if (Math.abs(amp) < 0.02) continue;
       const k = w.dull ? 0.02 : 0.034;
-      const env = Math.exp(-age * (w.dull ? 9 : 4.2)) * Math.exp(-dist / (this.W * 0.3));
-      d += w.amp * env * Math.sin(dist * k - age * (w.dull ? 30 : 46)) * (1 - smoothstep(front * 0.75, front, dist));
+      const phase = age * (w.dull ? 30 : 46);
+      const cx = this.ox + w.tick * ppt;
+      const front = 1500 * age;
+      const inner = front * 0.75;
+      const i1 = Math.min(count - 1, Math.floor((cx + front) / step));
+      for (let i = Math.max(0, Math.ceil((cx - front) / step)); i <= i1; i++) {
+        const dist = Math.abs(i * step - cx);
+        let v = amp * Math.exp(-dist / reach) * Math.sin(dist * k - phase);
+        if (dist > inner) v *= 1 - smoothstep(inner, front, dist);
+        d[i] += v;
+      }
+      moved = true;
     }
-    return d;
+    return moved;
   }
 
   // ---- render -------------------------------------------------------------------
@@ -821,7 +872,7 @@ export class Game {
     const fAge = shown - this.flashT;
     if (fAge >= 0 && fAge < 0.9) {
       ctx.globalAlpha = 0.06 * (1 - fAge / 0.9);
-      ctx.fillStyle = this.flow && this.flow.lives < 3 && fAge < 0.9 && this.combo === 0 ? rgba(rgb.miss) : rgba(rgb.perfect);
+      ctx.fillStyle = this.flow && this.flow.lives < 3 && fAge < 0.9 && this.combo === 0 ? this.str.miss : this.str.perfect;
       ctx.fillRect(0, 0, W, H);
       ctx.globalAlpha = 1;
     }
@@ -840,10 +891,12 @@ export class Game {
     ctx.strokeStyle = this._grad;
     ctx.lineWidth = Math.max(1, 0.11 * sp);
     ctx.beginPath();
-    if (this.waves.length && !this.reduced) {
-      const step = 4;
-      ctx.moveTo(0, y0 + this.stringDisp(0));
-      for (let x = step; x <= W + step; x += step) ctx.lineTo(x, y0 + this.stringDisp(x));
+    const step = 4;
+    const count = Math.floor((W + step) / step) + 1; // x = 0, 4, 8, … to just past the right edge
+    if (this.waves.length && !this.reduced && this.stringShape(count, step)) {
+      const d = this._disp;
+      ctx.moveTo(0, y0 + d[0]);
+      for (let i = 1; i < count; i++) ctx.lineTo(i * step, y0 + d[i]);
     } else {
       ctx.moveTo(0, y0);
       ctx.lineTo(W, y0);
@@ -855,15 +908,23 @@ export class Game {
     const beatAge = this.beatAge(shown);
     const pulse = Math.exp(-beatAge * 7);
     const lineTop = y0 - 8.5 * sp;
-    const lineBot = y0 + 4 * sp;
-    const lg = ctx.createLinearGradient(0, lineTop, 0, lineBot);
-    const na = (0.1 + 0.22 * pulse) * this.globalFade;
-    lg.addColorStop(0, rgba(rgb.ink, 0));
-    lg.addColorStop(0.35, rgba(rgb.ink, na));
-    lg.addColorStop(0.75, rgba(rgb.ink, na));
-    lg.addColorStop(1, rgba(rgb.ink, 0));
-    ctx.fillStyle = lg;
-    ctx.fillRect(nowX - 0.5, lineTop, 1, lineBot - lineTop);
+    const lineH = 12.5 * sp;
+    if (!this._lineGrad) {
+      // made once, at full strength: the pulse comes from globalAlpha, which
+      // scales the stops' alpha exactly as baking it into them did
+      const lg = ctx.createLinearGradient(0, 0, 0, lineH);
+      lg.addColorStop(0, rgba(rgb.ink, 0));
+      lg.addColorStop(0.35, rgba(rgb.ink, 1));
+      lg.addColorStop(0.75, rgba(rgb.ink, 1));
+      lg.addColorStop(1, rgba(rgb.ink, 0));
+      this._lineGrad = lg;
+    }
+    ctx.globalAlpha = (0.1 + 0.22 * pulse) * this.globalFade;
+    ctx.fillStyle = this._lineGrad;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, dpr * lineTop);
+    ctx.fillRect(nowX - 0.5, 0, 1, lineH);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
 
     // --- clef + time signature before bar one
     const headerX = ox;
@@ -874,19 +935,24 @@ export class Game {
     const margin = BAR_MARGIN_SP * sp;
     const tMin = (-margin - ox) / ppt;
     const tMax = (W + margin - ox) / ppt;
-    const barPaint = { c: ink, a: 0.4 };
-    const guides = this.settings.guides;
-    for (const bar of chart.bars) {
-      if (bar.startTick + bar.ticks < tMin) continue;
+    const bars = chart.bars;
+    // start from the first bar still on screen (it only moves back on a rewind)
+    let bi = Math.min(this._barFrom, bars.length);
+    while (bi > 0 && bars[bi - 1].startTick + bars[bi - 1].ticks >= tMin) bi--;
+    while (bi < bars.length && bars[bi].startTick + bars[bi].ticks < tMin) bi++;
+    this._barFrom = bi;
+    const opts = this._barOpts;
+    opts.ink = ink;
+    opts.barPaint.c = ink;
+    opts.guides = this.settings.guides;
+    opts.beatTicks = chart.meter.beatTicks;
+    for (; bi < bars.length; bi++) {
+      const bar = bars[bi];
       if (bar.startTick > tMax) break;
-      barPaint.a = 0.42 * this.fadeAt(ox + bar.startTick * ppt);
-      this.eng.drawBar(ctx, bar, ox, y0, this.paint, this.seg, {
-        ink,
-        barPaint,
-        guides,
-        guideAlpha: this.fadeAt(ox + bar.startTick * ppt),
-        beatTicks: chart.meter.beatTicks,
-      });
+      const fade = this.fadeAt(ox + bar.startTick * ppt);
+      opts.barPaint.a = 0.42 * fade;
+      opts.guideAlpha = fade;
+      this.eng.drawBar(ctx, bar, ox, y0, this.paint, this.seg, opts);
     }
     this.eng.end(ctx);
 
@@ -900,7 +966,7 @@ export class Game {
       const age = shown - tp.t0;
       const a = this.fadeAt(x) * clamp(age / 0.05, 0, 1);
       ctx.globalAlpha = a * (tp.judge === 'stray' ? 0.9 : 0.75);
-      ctx.fillStyle = rgba(tp.col);
+      ctx.fillStyle = this.str[tp.judge === 'stray' ? 'miss' : tp.judge];
       if (tp.judge === 'stray') {
         const r = 0.32 * sp;
         ctx.save();
@@ -923,7 +989,7 @@ export class Game {
       const p = clamp(age / (r.big ? 0.55 : 0.42), 0, 1);
       const x = ox + r.tick * ppt;
       ctx.globalAlpha = (1 - p) * (r.big ? 0.55 : 0.35) * this.globalFade;
-      ctx.strokeStyle = rgba(r.col);
+      ctx.strokeStyle = this.str[r.judge];
       ctx.lineWidth = Math.max(1, 0.1 * sp * (1 - p * 0.6));
       ctx.beginPath();
       ctx.arc(x, y0, (0.7 + ease.outCubic(p) * (r.big ? 2.6 : 1.8)) * sp, 0, Math.PI * 2);
@@ -961,7 +1027,7 @@ export class Game {
     const ring = cur.ringAt(vt);
     const tintAge = vt - cur.tintT;
     const tint = tintAge >= 0 && tintAge < 0.6 ? 1 - tintAge / 0.6 : 0;
-    const col = rgba(mixRgb(this.rgb.ink, this.rgb.miss, tint));
+    const col = this.blend('ink', 'miss', tint);
     const a = this.globalFade;
     // soft leash: short notes keep their full lag (so hops read), long notes
     // can't drag the cursor away from the playhead
@@ -1026,12 +1092,44 @@ export class Game {
       ctx.scale(s, s);
       ctx.globalAlpha = k * k * 0.85;
       ctx.fillStyle = this.inkStr;
-      ctx.font = `700 ${4.4 * sp}px ${SANS}`;
+      ctx.font = this.hudFonts().count;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(b + this.countBeats + 1), 0, 0);
       ctx.restore();
     }
+  }
+
+  /** The HUD's fonts, made again only when the size changes. */
+  hudFonts() {
+    const sp = this.sp;
+    let f = this._hudFonts;
+    if (!f || f.sp !== sp) {
+      const big = Math.round(clamp(sp * 1.2, 15, 20));
+      const small = Math.round(clamp(sp * 0.85, 12, 14));
+      const accSize = Math.round(clamp(sp * 1.75, 22, 30));
+      f = this._hudFonts = {
+        sp,
+        big,
+        small,
+        accSize,
+        title: `600 ${big}px ${SANS}`,
+        sub: `400 ${small}px ${SANS}`,
+        acc: `700 ${accSize}px ${SANS}`,
+        note: `500 ${small}px ${SANS}`,
+        count: `700 ${4.4 * sp}px ${SANS}`,
+      };
+    }
+    return f;
+  }
+
+  /** A HUD text, made again only when `val` changes. */
+  text(key, val, make) {
+    const c = this._txtCache[key];
+    if (c && c.val === val) return c.str;
+    const str = make(val);
+    this._txtCache[key] = { val, str };
+    return str;
   }
 
   drawHud(ctx, vt) {
@@ -1040,8 +1138,8 @@ export class Game {
     const a = this.globalFade;
     const ink = this.inkStr;
     const chart = this.chart;
-    const big = Math.round(clamp(sp * 1.2, 15, 20));
-    const small = Math.round(clamp(sp * 0.85, 12, 14));
+    const F = this.hudFonts();
+    const { big, small, accSize } = F;
     const top = pad + 6;
 
     // progress hairline
@@ -1055,38 +1153,29 @@ export class Game {
     }
 
     // what you're playing (top left)
-    const bpm = this.flow ? this.flow.bpm : chart.bpm;
-    const beat = `${chart.meter.compound ? '♩.' : '♩'} = ${bpm}`;
-    let title;
-    let sub;
-    if (this.flow) {
-      title = 'Endless';
-      sub = `${levelOf(this.flow.d).name} · ${beat}`;
-    } else if (this.play) {
-      title = this.play.name;
-      sub = `Round ${this.play.round} · ${beat}`;
-    } else {
-      title = this.chapter.name;
-      sub = `Chapter ${this.chapter.num} · ${beat}`;
-    }
+    const f = this.flow;
+    const title = f ? 'Endless' : this.play ? this.play.name : this.chapter.name;
+    const beat = chart.meter.compound ? '♩.' : '♩';
+    const sub = f
+      ? this.text('sub', f.d + f.bpm * 100, () => `${levelOf(f.d).name} · ${beat} = ${f.bpm}`)
+      : this.text('sub', chart, () => (this.play ? `Round ${this.play.round}` : `Chapter ${this.chapter.num}`) + ` · ${beat} = ${chart.bpm}`);
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
     ctx.globalAlpha = 0.92 * a;
-    ctx.font = `600 ${big}px ${SANS}`;
+    ctx.font = F.title;
     ctx.fillText(title, pad, top + big);
     ctx.globalAlpha = 0.5 * a;
-    ctx.font = `400 ${small}px ${SANS}`;
+    ctx.font = F.sub;
     ctx.fillText(sub, pad, top + big + small + 7);
 
     // accuracy (top right)
     const judged = this.counts.perfect + this.counts.great + this.counts.good + this.counts.miss;
     const denom = judged + this.strays;
     const acc = denom ? (this.points / denom) * 100 : 100;
-    const accSize = Math.round(clamp(sp * 1.75, 22, 30));
     ctx.textAlign = 'right';
     ctx.globalAlpha = 0.92 * a;
-    ctx.font = `700 ${accSize}px ${SANS}`;
-    ctx.fillText(`${acc.toFixed(1)}%`, W - pad, top + accSize - 2);
+    ctx.font = F.acc;
+    ctx.fillText(this.text('acc', acc, (v) => `${v.toFixed(1)}%`), W - pad, top + accSize - 2);
 
     // streak
     if (this.combo >= 4) {
@@ -1096,8 +1185,8 @@ export class Game {
       ctx.translate(W - pad, top + accSize + small + 5);
       ctx.scale(s, s);
       ctx.globalAlpha = 0.5 * a;
-      ctx.font = `500 ${small}px ${SANS}`;
-      ctx.fillText(`${this.combo} in a row`, 0, 0);
+      ctx.font = F.note;
+      ctx.fillText(this.text('combo', this.combo, (v) => `${v} in a row`), 0, 0);
       ctx.restore();
     }
 
@@ -1121,8 +1210,8 @@ export class Game {
       }
       ctx.globalAlpha = 0.5 * a;
       ctx.textAlign = 'right';
-      ctx.font = `500 ${small}px ${SANS}`;
-      ctx.fillText(`Bar ${this.flow.barsCleared}`, W - pad, top + accSize + small * 2 + 14);
+      ctx.font = F.note;
+      ctx.fillText(this.text('bar', this.flow.barsCleared, (v) => `Bar ${v}`), W - pad, top + accSize + small * 2 + 14);
     }
     ctx.globalAlpha = 1;
     ctx.textAlign = 'left';
