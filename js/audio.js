@@ -83,6 +83,175 @@ export function renderHit(sr, { len, modes, noise = [], attack = 0.0003 }, rand 
   return chans;
 }
 
+/**
+ * Render a hitfit recipe (github.com/jamesliuai/hitfit), mono:
+ *   sound = gain * fade(highpass(drive(partials + sweeps + noise bursts)))
+ * A port of hitfit's numpy renderer, field for field, so a recipe sounds the
+ * same here as there. The one difference is the noise, which is drawn fresh
+ * each time rather than from a seed, so no two takes are quite alike.
+ */
+export function renderRecipe(sr, r, rand = Math.random) {
+  const TAU = 2 * Math.PI;
+  // Python's round(), as hitfit uses for lengths: a half goes to the even side
+  const round = (v) => (v - Math.floor(v) === 0.5 ? Math.floor(v) + (Math.floor(v) % 2) : Math.round(v));
+  const L = round(r.duration * sr);
+  const x = new Float64Array(L);
+  const dt = 1 / sr;
+  const quiet = 1e-7; // stop a component once its decay has taken it 140 dB down
+  const ramp = (u, attack) => Math.min(1, Math.max(0, (u + dt) / (attack + dt)));
+  const decay = (u, hold, tau) => (u > hold ? Math.exp(-(u - hold) / tau) : 1);
+
+  // partials and sweeps: a decaying sine whose pitch settles from fStart to fEnd
+  const osc = (fEnd, fStart, fTau, amp, phase, attack, hold, tau, delay) => {
+    for (let i = Math.max(0, Math.ceil((delay - dt) * sr - 1e-9)); i < L; i++) {
+      const u = i / sr - delay;
+      const d = decay(u, hold, tau);
+      if (amp * d < quiet) break;
+      const up = u > 0 ? u : 0;
+      x[i] += amp * ramp(u, attack) * d * Math.sin(phase + TAU * (fEnd * up + (fStart - fEnd) * fTau * -Math.expm1(-up / fTau)));
+    }
+  };
+  for (const p of r.partials || []) {
+    const f0 = p.freq * (1 + (p.glide ?? 0));
+    osc(p.freq, f0, p.glide_tau ?? 0.002, p.amp, p.phase ?? 0, p.attack ?? 0, p.hold ?? 0, p.tau, p.delay ?? 0);
+  }
+  for (const s of r.sweeps || []) {
+    osc(s.freq_end, s.freq_start, s.sweep_tau, s.amp, s.phase ?? 0, s.attack ?? 0.0003, s.hold ?? 0, s.tau, s.delay ?? 0);
+  }
+
+  // noise bursts: white noise through an RBJ band-pass (0 dB peak), scaled to
+  // unit RMS, under the same envelope
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(TAU * rand());
+  for (const z of r.noises || []) {
+    const w0 = (TAU * Math.min(Math.max(z.center, 1), 0.499 * sr)) / sr;
+    const alpha = Math.sin(w0) / (2 * z.q);
+    const c = Math.cos(w0);
+    let power = 0; // the filter's power gain on white noise, from its magnitude response
+    for (let k = 0; k < 4096; k++) {
+      const w = (TAU * k) / 4096;
+      const re = 1 + alpha - 2 * c * Math.cos(w) + (1 - alpha) * Math.cos(2 * w);
+      const im = 2 * c * Math.sin(w) - (1 - alpha) * Math.sin(2 * w);
+      power += (4 * alpha * alpha * Math.sin(w) ** 2) / (re * re + im * im) / 4096;
+    }
+    const b0 = alpha / (1 + alpha) / Math.sqrt(power);
+    const a1 = (-2 * c) / (1 + alpha);
+    const a2 = (1 - alpha) / (1 + alpha);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    const next = () => {
+      const v = gauss();
+      const y = b0 * (v - x2) - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = v; y2 = y1; y1 = y;
+      return y;
+    };
+    for (let i = 0; i < 2048; i++) next(); // let the filter settle first
+    const attack = z.attack ?? 0, hold = z.hold ?? 0, delay = z.delay ?? 0;
+    for (let i = Math.max(0, Math.ceil((delay - dt) * sr - 1e-9)); i < L; i++) {
+      const u = i / sr - delay;
+      const d = decay(u, hold, z.tau);
+      if (z.amp * d < quiet) break;
+      x[i] += z.amp * ramp(u, attack) * d * next();
+    }
+  }
+
+  // soft saturation that keeps the peak
+  const k = r.drive ?? 0;
+  if (k > 1e-6) {
+    let m = 0;
+    for (let i = 0; i < L; i++) m = Math.max(m, Math.abs(x[i]));
+    if (m > 0) for (let i = 0; i < L; i++) x[i] = (m * Math.tanh((k * x[i]) / m)) / Math.tanh(k);
+  }
+
+  // two RBJ high-pass biquads, Q 1/sqrt 2
+  const hp = r.highpass ?? 30;
+  if (hp > 0) {
+    const w0 = (TAU * hp) / sr;
+    const c = Math.cos(w0);
+    const a0 = 1 + Math.sin(w0) / Math.SQRT2;
+    const b0 = (1 + c) / 2 / a0, b1 = -(1 + c) / a0, a1 = (-2 * c) / a0, a2 = (2 - a0) / a0;
+    for (let pass = 0; pass < 2; pass++) {
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for (let i = 0; i < L; i++) {
+        const v = x[i];
+        const y = b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = v; y2 = y1; y1 = y;
+        x[i] = y;
+      }
+    }
+  }
+
+  // gain, and a raised-cosine fade to exactly zero
+  const out = new Float32Array(L);
+  const f = Math.min(L, round((r.fade_out ?? 0.005) * sr));
+  for (let i = 0; i < L; i++) {
+    const j = i - (L - f);
+    out[i] = (r.gain ?? 1) * x[i] * (j >= 0 ? 0.5 * (1 + Math.cos((Math.PI * (j + 1)) / f)) : 1);
+  }
+  return out;
+}
+
+/** A tap sound in stereo, both channels normalised together to a peak of 1.
+ * A recipe is rendered once per channel, its partials' levels nudged ±5% and
+ * its noise drawn afresh, for a little width. */
+export function renderTap(sr, p, rand = Math.random) {
+  if (!p.recipe) return renderHit(sr, p, rand);
+  const chans = [0, 1].map(() =>
+    renderRecipe(sr, { ...p.recipe, partials: p.recipe.partials.map((q) => ({ ...q, amp: q.amp * (0.95 + rand() * 0.1) })) }, rand),
+  );
+  let peak = 0;
+  for (const out of chans) for (const v of out) peak = Math.max(peak, Math.abs(v));
+  for (const out of chans) for (let i = 0; i < out.length; i++) out[i] /= peak || 1;
+  return chans;
+}
+
+// The thock is a hitfit recipe. hitfit fitted it to a public-domain (CC0)
+// recording of a large key on a mechanical keyboard, Freesound 813210 by
+// Capt.Jack. It was then lowered (the key's tones to 0.6 of their pitch, its
+// low body to 0.85), kept below 1.1 kHz, shortened, and softened: each partial
+// swells in over 1.5 ms rather than striking. That makes a deep, rounded thock.
+// None of the recording itself is used, only the recipe.
+const THOCK = {
+  duration: 0.111,
+  partials: [
+    { freq: 115.3, amp: 0.044, tau: 0.00805, phase: 2.89, glide: -0.246, glide_tau: 0.00366, attack: 0.0015 },
+    { freq: 160.7, amp: 0.0448, tau: 0.00589, phase: 5.39, glide: -0.104, glide_tau: 0.00308, attack: 0.0015 },
+    { freq: 574.1, amp: 0.181, tau: 0.00366, phase: 0.94, glide: -0.09, glide_tau: 0.00076, attack: 0.0015 },
+    { freq: 612.1, amp: 0.429, tau: 0.00325, phase: 2.52, glide: 0.00982, glide_tau: 0.00121, hold: 0.00014, attack: 0.0015 },
+    { freq: 666.4, amp: 0.468, tau: 0.00292, phase: 3.98, glide: 0.0141, glide_tau: 0.000948, attack: 0.0015 },
+    { freq: 743.8, amp: 0.371, tau: 0.00254, phase: 4.71, glide: -0.0133, glide_tau: 0.00115, attack: 0.0015 },
+    { freq: 789.6, amp: 0.152, tau: 0.00379, phase: 5.64, glide: -0.0297, glide_tau: 0.00261, attack: 0.0015 },
+    { freq: 861, amp: 0.545, tau: 0.00246, phase: 5.13, glide: 0.000905, glide_tau: 0.00104, attack: 0.0015 },
+    { freq: 900.2, amp: 0.604, tau: 0.00206, phase: 0.62, glide: 0.0168, glide_tau: 0.00197, attack: 0.0015 },
+    { freq: 1005.5, amp: 0.278, tau: 0.00255, phase: 1.07, glide: -0.0157, glide_tau: 0.000702, attack: 0.0015 },
+    { freq: 1082, amp: 0.323, tau: 0.00293, phase: 2.24, glide: -0.0579, glide_tau: 0.00141, attack: 0.0015 },
+  ],
+  noises: [{ amp: 0.00363, center: 380.2, q: 0.384, tau: 0.01, delay: 0.00567 }],
+};
+
+// The wood is a hitfit recipe too, fitted to a public-domain (CC0) recording
+// of a carved wooden frog block, Freesound 219162 by Jagadamba: two close modes
+// that beat gently, the pitch drop of the stick's strike, and a few quick
+// overtones. The block rang at 955 Hz, which sounded high and a little
+// metallic, so its modes were lowered to 0.4 of their pitch, as if it were a
+// much bigger block, while the click of the stick kept 0.8 of its own. Its long
+// high overtones, the saturation and the room were left out, and its ring was
+// kept to 24 ms at most, so that fast notes stay clear.
+const WOOD = {
+  duration: 0.16,
+  partials: [
+    { freq: 315.9, amp: 0.0742, tau: 0.024, phase: 3.22, glide: 0.0456, glide_tau: 0.00126 },
+    { freq: 316.9, amp: 0.514, tau: 0.0041, phase: 4.83, glide: 0.0691, glide_tau: 0.00289, hold: 0.000113 },
+    { freq: 381.3, amp: 0.256, tau: 0.024, phase: 4.14, glide: -0.0202, glide_tau: 0.00185, hold: 0.000495 },
+    { freq: 383, amp: 0.513, tau: 0.0193, phase: 1.32, glide: -0.0222, glide_tau: 0.00188 },
+    { freq: 405, amp: 0.0566, tau: 0.0103, phase: 0.246, glide: 0.0635, glide_tau: 0.00141, hold: 0.00109 },
+    { freq: 828.9, amp: 0.0856, tau: 0.0106, phase: 0.326, glide: -0.0978, glide_tau: 0.00136, hold: 0.00103 },
+    { freq: 1074.7, amp: 0.0882, tau: 0.00336, phase: 2.92, glide: -0.0597, glide_tau: 0.000416 },
+    { freq: 1182.4, amp: 0.504, tau: 0.000425, phase: 3.19, glide: -0.0691, glide_tau: 0.00414 },
+    { freq: 2362.8, amp: 0.182, tau: 0.000932, phase: 3.15, glide: 0.127, glide_tau: 0.000743 },
+  ],
+  sweeps: [{ freq_start: 529.4, freq_end: 302.9, sweep_tau: 0.00154, amp: 0.713, tau: 0.00612, phase: 0.361, attack: 0 }],
+  noises: [{ amp: 0.0104, center: 233.2, q: 0.449, tau: 0.015, delay: 0.000228 }],
+};
+
 /** The tap sounds. `gain` levels them so they sound about as loud as each
  * other; `wrongGain` is for the muffled take a tap with no note gets. */
 export const TAPS = {
@@ -104,45 +273,37 @@ export const TAPS = {
     gain: 1.05,
     wrongGain: 0.75,
   },
-  // a deep keyboard thock: the keycap's tick over a hollow plastic case
+  // a deep, soft keyboard thock (see THOCK)
   thock: {
-    len: 0.12,
-    attack: 0.0015,
-    modes: [
-      [230, 0.75, 0.018, 0.94],
-      [380, 1, 0.014],
-      [620, 0.6, 0.009],
-      [980, 0.3, 0.005],
-      [1600, 0.3, 0.0025],
-    ],
-    noise: [
-      { amp: 5, decay: 0.0018, hp: 1500, lp: 8000 },
-      { amp: 0.8, decay: 0.008, hp: 300, lp: 1100 },
-    ],
-    gain: 0.73,
-    wrongGain: 0.41,
+    recipe: THOCK,
+    gain: 0.58,
+    wrongGain: 0.47,
   },
-  // a small woodblock: a round wooden tok
+  // the deep tok of a big wooden block (see WOOD)
   wood: {
-    len: 0.12,
-    attack: 0.00035,
-    modes: [
-      [720, 1, 0.016],
-      [1690, 0.6, 0.006],
-      [2900, 0.18, 0.0025],
-      [340, 0.25, 0.012],
-    ],
-    noise: [
-      { amp: 3.5, decay: 0.0012, hp: 1000, lp: 6000 },
-      { amp: 0.35, decay: 0.005, hp: 400, lp: 2000 },
-    ],
-    gain: 0.56,
-    wrongGain: 0.33,
+    recipe: WOOD,
+    gain: 0.46,
+    wrongGain: 0.38,
   },
 };
 
 /** The same sound hit dead, for a tap with no note: lower, shorter, no tick. */
 export function muffle(p) {
+  if (p.recipe) {
+    const r = p.recipe;
+    return {
+      ...p,
+      recipe: {
+        ...r,
+        drive: 0, // the saturation is what gives the hit its crisp edge
+        partials: r.partials
+          .filter((q) => q.freq < 1300)
+          .map((q) => ({ ...q, freq: q.freq * 0.85, tau: q.tau * 0.7, attack: Math.max(q.attack ?? 0, 0.0015) })),
+        sweeps: [],
+        noises: (r.noises || []).map((z) => ({ ...z, amp: z.amp * 0.5, center: z.center * 0.6 })),
+      },
+    };
+  }
   return {
     ...p,
     attack: Math.max(p.attack || 0, 0.0015),
@@ -153,7 +314,20 @@ export function muffle(p) {
   };
 }
 
-const retune = (p, r) => ({ ...p, modes: p.modes.map(([hz, ...rest]) => [hz * r, ...rest]) });
+/** The same sound a little higher or lower: r is a ratio of frequencies. */
+function retune(p, r) {
+  if (!p.recipe) return { ...p, modes: p.modes.map(([hz, ...rest]) => [hz * r, ...rest]) };
+  const { partials, sweeps = [], noises = [] } = p.recipe;
+  return {
+    ...p,
+    recipe: {
+      ...p.recipe,
+      partials: partials.map((q) => ({ ...q, freq: q.freq * r })),
+      sweeps: sweeps.map((s) => ({ ...s, freq_start: s.freq_start * r, freq_end: s.freq_end * r })),
+      noises: noises.map((z) => ({ ...z, center: z.center * r })),
+    },
+  };
+}
 
 export class AudioEngine {
   constructor() {
@@ -384,7 +558,7 @@ export class AudioEngine {
     if (!t && this.ctx) {
       const ctx = this.ctx;
       const buffer = (preset) => {
-        const [l, r] = renderHit(ctx.sampleRate, preset);
+        const [l, r] = renderTap(ctx.sampleRate, preset);
         const b = ctx.createBuffer(2, l.length, ctx.sampleRate);
         b.copyToChannel(l, 0);
         b.copyToChannel(r, 1);

@@ -15,8 +15,9 @@ into place rather than jumping.
 All you hear is the metronome and your own taps. A tap on a note makes a crisp
 click, a little softer the further off the beat you were; a tap where there's
 no note sounds muffled. In Settings you can swap the click for **Thock**, the
-deep sound of a keyboard key bottoming out, or **Wood**, like a woodblock. Or
-choose **Melody**, and your taps play the notes as a tune over soft chords.
+soft, deep sound of a keyboard key bottoming out, or **Wood**, the deep tok of
+a big wooden block. Or choose **Melody**, and your taps play the notes as a
+tune over soft chords.
 
 No accounts, no build step and no dependencies. It runs in any recent browser,
 on a computer or a phone.
@@ -184,3 +185,13 @@ The `dev/` folder has tools for working on it:
 Type is [Host Grotesk](https://fonts.google.com/specimen/Host+Grotesk) and
 [Source Serif 4](https://fonts.google.com/specimen/Source+Serif+4), from Google
 Fonts.
+
+The Thock and Wood tap sounds are [hitfit](https://github.com/jamesliuai/hitfit)
+recipes, fitted to two public-domain recordings: a large key on a mechanical
+keyboard ([Freesound 813210](https://freesound.org/s/813210/), by Capt.Jack)
+and a carved wooden frog block
+([Freesound 219162](https://freesound.org/s/219162/), by Jagadamba). The
+keystroke was then lowered and softened into a thock. The block was lowered as
+if it were much bigger, its high overtones were left out, and its ring was
+shortened so that fast notes stay clear. `js/audio.js` renders both with a port
+of hitfit's renderer; none of either recording is used.
