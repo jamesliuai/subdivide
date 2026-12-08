@@ -122,8 +122,13 @@
         <div class="rows">
           <label class="row"><span>Metronome</span><input type="checkbox" data-set="metronome" /></label>
           <label class="row"><span>Metronome volume</span><input type="range" min="0" max="1" step="0.05" data-set="metronomeVol" /></label>
-          <label class="row"><span>Tap volume <small>A tap with no note makes a dull knock</small></span><input type="range" min="0" max="1" step="0.05" data-set="tapVol" /></label>
-          <label class="row"><span>Melody <small>Taps play the notes as a tune, over chords</small></span><input type="checkbox" data-set="melody" /></label>
+          <div class="row wrap">
+            <span>Tap sound <small>Melody plays the notes as a tune, over chords</small></span>
+            <div class="seg" data-seg="tapSound">
+              <button data-val="click">Click</button><button data-val="thock">Thock</button><button data-val="wood">Wood</button><button data-val="melody">Melody</button>
+            </div>
+          </div>
+          <label class="row"><span>Tap volume <small>A tap with no note sounds muffled</small></span><input type="range" min="0" max="1" step="0.05" data-set="tapVol" /></label>
           <label class="row"><span>Click every subdivision</span><input type="checkbox" data-set="subdivide" /></label>
           <label class="row"><span>Beat marks <small>Small ticks under the staff on each beat</small></span><input type="checkbox" data-set="guides" /></label>
           <label class="row"><span>Note spacing</span><input type="range" min="0.75" max="1.6" step="0.05" data-set="spacing" /></label>

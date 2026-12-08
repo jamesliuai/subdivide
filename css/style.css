@@ -945,6 +945,12 @@ input:focus-visible {
   gap: 18px;
 }
 
+/* a row whose choices drop under the label when they don't fit beside it */
+.row.wrap {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+
 .seg button {
   font-size: 16px;
   font-weight: 500;

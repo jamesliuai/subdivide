@@ -83,6 +83,7 @@ function unlock() {
   audio.init();
   audio.resume();
   applyVolumes();
+  audio.takes(S.tapSound); // synthesise the tap sound now, not on the first tap
 }
 
 function applyVolumes() {
@@ -94,8 +95,8 @@ function applyVolumes() {
 /** What a tap sounds like with the current settings. */
 function previewTap() {
   if (!audio.ready) return;
-  if (S.melody) audio.pluck(72, 0, 0.7, 0.4);
-  else audio.snap();
+  if (S.tapSound === 'melody') audio.pluck(72, 0, 0.7, 0.4);
+  else audio.tap(S.tapSound);
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +467,7 @@ function onGameEnd(result) {
   setScreen('results');
   renderResults(result, rec);
   // the closing arpeggio is music too, so it only plays with Melody on
-  if (S.melody) audio.flourish(result.chart.harmony.key, result.mode === 'flow' ? 0.8 : result.accuracy);
+  if (S.tapSound === 'melody') audio.flourish(result.chart.harmony.key, result.mode === 'flow' ? 0.8 : result.accuracy);
 }
 
 function renderResults(r, rec) {
@@ -618,7 +619,9 @@ function syncSettingsUI() {
     if (inp.type === 'checkbox') inp.checked = !!S[key];
     else inp.value = S[key];
   });
-  $$('[data-seg="theme"] button').forEach((b) => b.classList.toggle('on', b.dataset.val === S.theme));
+  $$('[data-seg]').forEach((seg) => {
+    for (const b of seg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.val === S[seg.dataset.seg]);
+  });
   const o = S.inputOffset | 0;
   $('#off-val').textContent = o === 0 ? 'None set' : `${o > 0 ? '+' : ''}${o} ms: you tend to tap ${o > 0 ? 'late' : 'early'}`;
 }
@@ -630,21 +633,26 @@ function bindSettings() {
       S[key] = inp.type === 'checkbox' ? inp.checked : +inp.value;
       store.save();
       unlock();
-      if (key === 'metronomeVol' || key === 'metronome' || key === 'tapVol' || key === 'melody') {
+      if (key === 'metronomeVol' || key === 'metronome' || key === 'tapVol') {
         applyVolumes();
         if (key === 'metronomeVol' && audio.ctx) audio.click(audio.now + 0.01, 2, 1);
-        if (key === 'tapVol' || key === 'melody') previewTap();
+        if (key === 'tapVol') previewTap();
       }
       if (key === 'spacing') game.updateScale();
       if (key === 'reducedMotion') game.reduced = S.reducedMotion;
     });
   });
-  $$('[data-seg="theme"] button').forEach((b) =>
+  $$('[data-seg] button').forEach((b) =>
     b.addEventListener('click', () => {
-      S.theme = b.dataset.val;
+      const key = b.parentElement.dataset.seg;
+      S[key] = b.dataset.val;
       store.save();
       syncSettingsUI();
-      applyTheme();
+      if (key === 'theme') applyTheme();
+      if (key === 'tapSound') {
+        unlock();
+        previewTap();
+      }
     }),
   );
 }

@@ -11,93 +11,147 @@
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
 // ---- tap sounds --------------------------------------------------------------
-// One-shots rendered into buffers once, when audio starts, so a tap costs a
-// single buffer source and starts on the next audio frame.
+// One-shots synthesised into buffers the first time each is needed, so a tap
+// costs one buffer source and starts on the next audio frame.
 
 /**
- * Render a percussive hit: damped sine modes for the body, soft-clipped
- * together, over a burst of band-limited noise for the attack.
- *   modes   [hz, amp, decay s, glide] – glide is where the pitch settles, as a ratio
- *   drive   soft-clip amount for the modes (adds bite); 0 for none
- *   noise   { amp, decay, hp, lp } – white noise through one-pole filters (Hz)
- *   crackle [[delay s, amp]] – extra noise kicks, the fibres giving way
+ * Render a percussive one-shot in stereo: damped sine modes for the body, over
+ * bursts of band-limited noise for the contact. Higher modes must die away
+ * faster than lower ones, as they do in wood and plastic. If they ring on, it
+ * sounds like a tin can.
+ *   modes   [hz, amp, decay s, glide] – glide: where the pitch settles, as a ratio
+ *   noise   [{ amp, decay, hp, lp, at }] – white noise through 2-pole filters
+ *           (Hz), starting `at` s in; independent per channel, for a little width
+ *   attack  how long the modes take to swell in, in s: a softer contact
+ * Returns [left, right], normalised together to a peak of 1.
  */
-export function renderHit(sr, { len, modes, drive = 0, noise, crackle = [] }, rand = Math.random) {
+export function renderHit(sr, { len, modes, noise = [], attack = 0.0003 }, rand = Math.random) {
   const n = Math.floor(sr * len);
-  const out = new Float32Array(n);
-  const vs = modes.map(([hz, amp, decay, glide = 1]) => ({
-    amp,
-    ph: rand() * 0.5,
-    w: (2 * Math.PI * hz) / sr,
-    wEnd: (2 * Math.PI * hz * glide) / sr,
-    k: Math.exp(-1 / (decay * sr)),
-    kg: Math.exp(-1 / (0.5 * decay * sr)),
-    env: 1,
-  }));
+  const chans = [new Float32Array(n), new Float32Array(n)];
   const pole = (hz) => 1 - Math.exp((-2 * Math.PI * hz) / sr);
-  const aHp = noise.hp ? pole(noise.hp) : 0;
-  const aLp = noise.lp ? pole(noise.lp) : 1;
-  const kN = Math.exp(-1 / (noise.decay * sr));
-  const kicks = new Map(crackle.map(([at, amp]) => [Math.round(at * sr), amp * noise.amp]));
-  const norm = drive ? Math.tanh(drive) : 1;
-  const fadeIn = 0.0002 * sr;
-  const fadeOut = 0.004 * sr;
-  let hpS = 0;
-  let lpS = 0;
-  let envN = noise.amp;
-  let peak = 0;
-  for (let i = 0; i < n; i++) {
-    let tone = 0;
-    for (const v of vs) {
-      tone += v.amp * v.env * Math.sin(v.ph);
-      v.ph += v.w;
-      v.w = v.wEnd + (v.w - v.wEnd) * v.kg;
-      v.env *= v.k;
+  const att = Math.max(1, attack * sr);
+  for (const out of chans) {
+    for (const [hz, amp, decay, glide = 1] of modes) {
+      let w = (2 * Math.PI * hz) / sr;
+      const wEnd = w * glide;
+      const k = Math.exp(-1 / (decay * sr));
+      const kg = Math.exp(-1 / (0.5 * decay * sr));
+      let env = amp * (0.95 + rand() * 0.1);
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const swell = i < att ? 0.5 - 0.5 * Math.cos((Math.PI * i) / att) : 1;
+        out[i] += env * swell * Math.sin(ph);
+        ph += w;
+        w = wEnd + (w - wEnd) * kg;
+        env *= k;
+      }
     }
-    if (drive) tone = Math.tanh(tone * drive) / norm;
-    const x = rand() * 2 - 1;
-    hpS += aHp * (x - hpS);
-    lpS += aLp * ((aHp ? x - hpS : x) - lpS);
-    if (kicks.has(i)) envN += kicks.get(i);
-    const y = (tone + lpS * envN) * Math.min(1, i / fadeIn, (n - 1 - i) / fadeOut);
-    envN *= kN;
-    out[i] = y;
-    peak = Math.max(peak, Math.abs(y));
+    for (const { amp, decay, hp = 0, lp = 0, at = 0 } of noise) {
+      const aH = hp ? pole(hp) : 0;
+      const aL = lp ? pole(lp) : 1;
+      const k = Math.exp(-1 / (decay * sr));
+      const i0 = Math.round(at * sr);
+      let h1 = 0;
+      let h2 = 0;
+      let l1 = 0;
+      let l2 = 0;
+      let env = amp;
+      for (let i = i0; i < n; i++) {
+        let x = rand() * 2 - 1;
+        if (hp) {
+          h1 += aH * (x - h1);
+          x -= h1;
+          h2 += aH * (x - h2);
+          x -= h2;
+        }
+        l1 += aL * (x - l1);
+        l2 += aL * (l1 - l2);
+        out[i] += env * Math.min(1, (i - i0) / 4) * l2;
+        env *= k;
+      }
+    }
   }
-  for (let i = 0; i < n; i++) out[i] /= peak || 1;
-  return out;
+  const fade = 0.004 * sr;
+  let peak = 0;
+  for (const out of chans) {
+    for (let i = 0; i < n; i++) {
+      out[i] *= Math.min(1, (n - 1 - i) / fade);
+      peak = Math.max(peak, Math.abs(out[i]));
+    }
+  }
+  for (const out of chans) for (let i = 0; i < n; i++) out[i] /= peak || 1;
+  return chans;
 }
 
-/** A dry wooden snap, like a stick breaking: a rim-click core, a short woody
- * ring and a crack on top. */
-export const SNAP = {
-  len: 0.12,
-  modes: [
-    [520, 0.34, 0.008, 0.92],
-    [1760, 0.5, 0.009],
-    [2700, 0.32, 0.016],
-    [4300, 0.12, 0.005],
-    [180, 0.16, 0.012, 0.85],
-  ],
-  drive: 1.6,
-  noise: { amp: 1.1, decay: 0.004, hp: 2000, lp: 12000 },
-  crackle: [
-    [0.0021, 0.5],
-    [0.0054, 0.22],
-  ],
+/** The tap sounds. `gain` levels them so they sound about as loud as each
+ * other; `wrongGain` is for the muffled take a tap with no note gets. */
+export const TAPS = {
+  // a soft, crisp click, like a good mouse button
+  click: {
+    len: 0.06,
+    attack: 0.0002,
+    modes: [
+      [1650, 0.55, 0.003],
+      [3300, 0.22, 0.0012],
+      [520, 0.28, 0.005, 0.94],
+      [260, 0.15, 0.006],
+    ],
+    noise: [
+      { amp: 3.6, decay: 0.0016, hp: 2500, lp: 9000 },
+      { amp: 1.1, decay: 0.0008, hp: 2500, lp: 9000, at: 0.0018 },
+      { amp: 0.6, decay: 0.003, hp: 600, lp: 3000 },
+    ],
+    gain: 1.05,
+    wrongGain: 0.75,
+  },
+  // a deep keyboard thock: the keycap's tick over a hollow plastic case
+  thock: {
+    len: 0.12,
+    attack: 0.0015,
+    modes: [
+      [230, 0.75, 0.018, 0.94],
+      [380, 1, 0.014],
+      [620, 0.6, 0.009],
+      [980, 0.3, 0.005],
+      [1600, 0.3, 0.0025],
+    ],
+    noise: [
+      { amp: 5, decay: 0.0018, hp: 1500, lp: 8000 },
+      { amp: 0.8, decay: 0.008, hp: 300, lp: 1100 },
+    ],
+    gain: 0.73,
+    wrongGain: 0.41,
+  },
+  // a small woodblock: a round wooden tok
+  wood: {
+    len: 0.12,
+    attack: 0.00035,
+    modes: [
+      [720, 1, 0.016],
+      [1690, 0.6, 0.006],
+      [2900, 0.18, 0.0025],
+      [340, 0.25, 0.012],
+    ],
+    noise: [
+      { amp: 3.5, decay: 0.0012, hp: 1000, lp: 6000 },
+      { amp: 0.35, decay: 0.005, hp: 400, lp: 2000 },
+    ],
+    gain: 0.56,
+    wrongGain: 0.33,
+  },
 };
 
-/** The same stick, muffled: no crack, lower, dead. For a tap with no note.
- * Kept above ~250 Hz so phone and laptop speakers still play it. */
-export const DUD = {
-  len: 0.13,
-  modes: [
-    [260, 0.45, 0.02, 0.8],
-    [520, 0.4, 0.013],
-    [950, 0.18, 0.006],
-  ],
-  noise: { amp: 0.5, decay: 0.008, lp: 1200 },
-};
+/** The same sound hit dead, for a tap with no note: lower, shorter, no tick. */
+export function muffle(p) {
+  return {
+    ...p,
+    attack: Math.max(p.attack || 0, 0.0015),
+    modes: p.modes
+      .filter(([hz]) => hz < 1300)
+      .map(([hz, amp, decay, glide = 1]) => [hz * 0.85, amp, decay * 0.7, glide * 0.9]),
+    noise: p.noise.map((z) => ({ ...z, amp: z.amp * 0.5, hp: Math.min(z.hp || 0, 250), lp: 900 })),
+  };
+}
 
 const retune = (p, r) => ({ ...p, modes: p.modes.map(([hz, ...rest]) => [hz * r, ...rest]) });
 
@@ -107,7 +161,7 @@ export class AudioEngine {
     this.offset = null; // heard - perf/1000
     this.ready = false;
     this.vol = { metronome: 0.8, taps: 0.8 };
-    this._lastSnap = -1;
+    this._takes = new Map(); // tap sound -> { hits, wrong, last }
   }
 
   init() {
@@ -147,18 +201,6 @@ export class AudioEngine {
     this.sfxBus.connect(this.bus);
     this.tapBus = ctx.createGain();
     this.tapBus.connect(this.bus);
-
-    // a few takes of each tap sound, slightly apart, so repeats don't sound
-    // like a machine
-    const sr = ctx.sampleRate;
-    const take = (preset, r) => {
-      const data = renderHit(sr, retune(preset, r));
-      const b = ctx.createBuffer(1, data.length, sr);
-      b.copyToChannel(data, 0);
-      return b;
-    };
-    this._snaps = [0.97, 0.99, 1.01, 1.03].map((r) => take(SNAP, r));
-    this._duds = [0.98, 1.02].map((r) => take(DUD, r));
 
     // a gentle low-pass on the pad so it sits underneath everything
     this.padBus = ctx.createGain();
@@ -334,7 +376,34 @@ export class AudioEngine {
     }
   }
 
-  /** Play a rendered one-shot now, nudged a little in pitch and level. */
+  /** The takes of a tap sound, synthesised the first time they're asked for:
+   * a few slightly apart, so repeats don't sound like a machine. */
+  takes(kind) {
+    const name = TAPS[kind] ? kind : 'wood';
+    let t = this._takes.get(name);
+    if (!t && this.ctx) {
+      const ctx = this.ctx;
+      const buffer = (preset) => {
+        const [l, r] = renderHit(ctx.sampleRate, preset);
+        const b = ctx.createBuffer(2, l.length, ctx.sampleRate);
+        b.copyToChannel(l, 0);
+        b.copyToChannel(r, 1);
+        return b;
+      };
+      const p = TAPS[name];
+      t = {
+        p,
+        hits: [0.97, 0.99, 1.01, 1.03].map((r) => buffer(retune(p, r))),
+        wrong: [0.98, 1.02].map((r) => buffer(muffle(retune(p, r)))),
+        last: -1,
+      };
+      this._takes.set(name, t);
+    }
+    return t;
+  }
+
+  /** Play a rendered one-shot now, nudged a little in pitch, level and place,
+   * like different keys on a keyboard. */
   _oneShot(buffer, gain) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
@@ -342,24 +411,33 @@ export class AudioEngine {
     src.playbackRate.value = 0.985 + Math.random() * 0.03;
     const g = ctx.createGain();
     g.gain.value = gain * (0.94 + Math.random() * 0.12);
-    src.connect(g).connect(this.tapBus);
+    let out = src.connect(g);
+    if (ctx.createStereoPanner) {
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = (Math.random() - 0.5) * 0.24;
+      out = out.connect(pan);
+    }
+    out.connect(this.tapBus);
     src.start();
   }
 
-  /** The tap sound: a dry wooden snap. vel 1 for a dead-on hit, less for loose ones. */
-  snap(vel = 1) {
+  /** A tap on a note, in one of the TAPS sounds. vel 1 for a dead-on hit, less
+   * for looser ones. */
+  tap(kind, vel = 1) {
     if (!this.ready) return;
+    const t = this.takes(kind);
     let i;
-    do i = (Math.random() * this._snaps.length) | 0;
-    while (i === this._lastSnap);
-    this._lastSnap = i;
-    this._oneShot(this._snaps[i], 0.5 * vel);
+    do i = (Math.random() * t.hits.length) | 0;
+    while (i === t.last);
+    t.last = i;
+    this._oneShot(t.hits[i], t.p.gain * vel);
   }
 
-  /** A muffled knock for a tap where there is no note. */
-  dud() {
+  /** A tap with no note: the same sound, muffled. Melody taps get the wood's. */
+  dud(kind) {
     if (!this.ready) return;
-    this._oneShot(this._duds[(Math.random() * this._duds.length) | 0], 0.4);
+    const t = this.takes(kind);
+    this._oneShot(t.wrong[(Math.random() * t.wrong.length) | 0], t.p.wrongGain);
   }
 
   /** Tiny UI blip. */

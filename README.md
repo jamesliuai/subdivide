@@ -12,10 +12,11 @@ staff line rings like a plucked string, and a small dot hops onto each note you
 play. If you're a little early or late, it still lands on the note: it eases
 into place rather than jumping.
 
-All you hear is the metronome and your own taps. A tap on a note makes a dry
-wooden snap, a little softer the further off the beat you were; a tap where
-there's no note makes a dull knock. Turn on **Melody** in Settings and your
-taps play the notes as a tune instead, over soft chords.
+All you hear is the metronome and your own taps. A tap on a note makes a crisp
+click, a little softer the further off the beat you were; a tap where there's
+no note sounds muffled. In Settings you can swap the click for **Thock**, the
+deep sound of a keyboard key bottoming out, or **Wood**, like a woodblock. Or
+choose **Melody**, and your taps play the notes as a tune over soft chords.
 
 No accounts, no build step and no dependencies. It runs in any recent browser,
 on a computer or a phone.
@@ -101,7 +102,7 @@ tempo yourself.
 
 The game also pauses itself when you switch tabs or windows.
 
-Settings has the metronome and its volume, the volume of your taps, Melody, a
+Settings has the metronome and its volume, the tap sound and its volume, a
 click on every subdivision, beat marks under the staff, note spacing, light and
 dark themes, reduced motion, and **calibration**: tap along to a click and it
 measures how late your taps land, then corrects for it.

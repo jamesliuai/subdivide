@@ -9,7 +9,7 @@ import { clamp, lerp, smoothstep, ease, springKick, hexToRgb, mixRgb, rgba, RNG 
 
 export const WINDOWS = { perfect: 0.045, great: 0.085, good: 0.13 };
 const POINTS = { perfect: 1, great: 0.8, good: 0.5 };
-const SNAP_VEL = { perfect: 1, great: 0.9, good: 0.72 };
+const TAP_VEL = { perfect: 1, great: 0.9, good: 0.72 };
 const VISUAL_LEAD = 0.008;
 const DEMO_FADE = 260; // ms
 export const SANS = '"Host Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -379,7 +379,7 @@ export class Game {
     const first = notes[0];
     if (!first || t < first.time - WINDOWS.good - 0.2) {
       // count-in taps are free, and still sound, so you can tap along
-      if (!this.settings.melody) audio.snap(0.7);
+      if (this.settings.tapSound !== 'melody') audio.tap(this.settings.tapSound, 0.7);
       return;
     }
     if (this.chart.finished) {
@@ -438,15 +438,15 @@ export class Game {
     this.lastHitAt = t;
     this.nextNote = Math.max(this.nextNote, i + 1);
 
-    // sound, right now: a snap, a little softer the looser the hit, or with
-    // Melody on, the note's pitch
+    // sound, right now: the tap sound, a little softer the looser the hit, or
+    // with Melody, the note's pitch
     if (silent) {
       /* demo backdrop */
-    } else if (this.settings.melody) {
+    } else if (this.settings.tapSound === 'melody') {
       const len = (n.tiedTo ? n.tiedTo.endTime : n.endTime) - n.time;
       audio.pluck(n.pitch, 0, n.velocity * (judge === 'good' ? 0.75 : 1), len, judge === 'perfect' ? 0.4 : 0);
     } else {
-      audio.snap(SNAP_VEL[judge]);
+      audio.tap(this.settings.tapSound, TAP_VEL[judge]);
     }
 
     // cursor hop: duration follows the gap, height follows the distance
@@ -492,7 +492,7 @@ export class Game {
     }
     this.taps.push({ tick, t0: vNow, col: this.rgb.miss, judge: 'stray', time: t });
     this.waves.push({ tick, t0: vNow, amp: -2.2, dull: true });
-    audio.dud();
+    audio.dud(this.settings.tapSound);
     this.shake(3);
   }
 
@@ -619,7 +619,7 @@ export class Game {
             for (let j = 1; j < n; j++) audio.click(T + (j * beatDur) / n, 0, 1);
           }
         }
-        if (k === 0 && s.melody) audio.pad(bar.chord.pad, T, bar.endTime - bar.startTime);
+        if (k === 0 && s.tapSound === 'melody') audio.pad(bar.chord.pad, T, bar.endTime - bar.startTime);
       }
       this.nextBeat++;
     }

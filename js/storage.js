@@ -2,11 +2,13 @@
 
 const KEY = 'subdivide.v1';
 
+export const TAP_SOUNDS = ['click', 'thock', 'wood', 'melody'];
+
 export const DEFAULT_SETTINGS = {
   metronome: true,
   metronomeVol: 0.8,
   tapVol: 0.8,
-  melody: false, // taps play the notes as a melody, with chords under them
+  tapSound: 'click', // one of TAP_SOUNDS; melody plays the notes, over chords
   subdivide: false,
   guides: true,
   inputOffset: 0, // ms; positive = you tend to tap late
@@ -38,9 +40,13 @@ class Store {
       lastChapter: d.lastChapter ?? 0,
       plays: d.plays || 0,
     };
-    // `music` was a volume for the melody, from before taps made their own
-    // sound. Everyone starts on the snap; Melody is a setting now.
-    delete this.data.settings.music;
+    // Taps first had a `music` volume, then a `melody` switch; now they have
+    // one choice of sound. Keep Melody for anyone who had switched it on.
+    const s = this.data.settings;
+    if (d.settings?.tapSound === undefined && d.settings?.melody === true) s.tapSound = 'melody';
+    if (!TAP_SOUNDS.includes(s.tapSound)) s.tapSound = DEFAULT_SETTINGS.tapSound;
+    delete s.music;
+    delete s.melody;
     if (d.settings === undefined && typeof matchMedia !== 'undefined') {
       this.data.settings.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
