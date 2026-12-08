@@ -123,7 +123,7 @@ the browser reports, not when the audio was scheduled.
 
 Rhythms are built from one-beat cells written in a small notation language:
 
-| | |
+| Write | For |
 | --- | --- |
 | `q` `e` `s` `t` `h` `w` | quarter, eighth, sixteenth, thirty-second, half, whole |
 | `.` | dotted, as in `e. s` |
