@@ -10,8 +10,12 @@ One line of percussion notation scrolls toward the playhead. Press any key (or
 tap) on every note and leave the rests silent. Notes you hit turn green, the
 staff line rings like a plucked string, and a small dot hops onto each note you
 play. If you're a little early or late, it still lands on the note: it eases
-into place rather than jumping. Each note you hit sounds a pitch over a soft
-chord, so a clean run sounds like music.
+into place rather than jumping.
+
+All you hear is the metronome and your own taps. A tap on a note makes a dry
+wooden snap, a little softer the further off the beat you were; a tap where
+there's no note makes a dull knock. Turn on **Melody** in Settings and your
+taps play the notes as a tune instead, over soft chords.
 
 No accounts, no build step and no dependencies. It runs in any recent browser,
 on a computer or a phone.
@@ -97,10 +101,10 @@ tempo yourself.
 
 The game also pauses itself when you switch tabs or windows.
 
-Settings has a metronome, music volume, a click on every subdivision, beat
-marks under the staff, note spacing, light and dark themes, reduced motion, and
-**calibration**: tap along to a click and it measures how late your taps land,
-then corrects for it.
+Settings has the metronome and its volume, the volume of your taps, Melody, a
+click on every subdivision, beat marks under the staff, note spacing, light and
+dark themes, reduced motion, and **calibration**: tap along to a click and it
+measures how late your taps land, then corrects for it.
 
 ## Scoring
 
@@ -161,7 +165,7 @@ numbers use a font.
 | `js/rhythm.js` | the notation language, phrase generator, and `Chart` with timing and melody |
 | `js/levels.js` | Play difficulty (rated cells, tempo, adaptation) and the Learn chapters |
 | `js/notation.js` | engraving: beams, beamlets, tuplets, ties, rests and glyph paths |
-| `js/audio.js` | WebAudio: the heard-time clock, metronome, marimba, chord pad and reverb |
+| `js/audio.js` | WebAudio: the heard-time clock, metronome, tap sounds, marimba, chord pad and reverb |
 | `js/game.js` | judging, scheduling, the hopping dot, the plucked staff, HUD and rendering |
 | `js/sheets.js` | the results screen's transcript and timing histogram |
 | `js/main.js` | screens, menus, input, settings and calibration |

@@ -1,5 +1,6 @@
 // Audio: a WebAudio engine with an accurate "heard time" clock, a small set of
-// synthesised voices (metronome, marimba, pad, thud) and a generated reverb.
+// synthesised voices (metronome, tap sounds, marimba, pad) and a generated
+// reverb.
 //
 // Time domains
 //   ctx time   – AudioContext.currentTime, what is being *rendered*
@@ -9,12 +10,104 @@
 
 const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
+// ---- tap sounds --------------------------------------------------------------
+// One-shots rendered into buffers once, when audio starts, so a tap costs a
+// single buffer source and starts on the next audio frame.
+
+/**
+ * Render a percussive hit: damped sine modes for the body, soft-clipped
+ * together, over a burst of band-limited noise for the attack.
+ *   modes   [hz, amp, decay s, glide] – glide is where the pitch settles, as a ratio
+ *   drive   soft-clip amount for the modes (adds bite); 0 for none
+ *   noise   { amp, decay, hp, lp } – white noise through one-pole filters (Hz)
+ *   crackle [[delay s, amp]] – extra noise kicks, the fibres giving way
+ */
+export function renderHit(sr, { len, modes, drive = 0, noise, crackle = [] }, rand = Math.random) {
+  const n = Math.floor(sr * len);
+  const out = new Float32Array(n);
+  const vs = modes.map(([hz, amp, decay, glide = 1]) => ({
+    amp,
+    ph: rand() * 0.5,
+    w: (2 * Math.PI * hz) / sr,
+    wEnd: (2 * Math.PI * hz * glide) / sr,
+    k: Math.exp(-1 / (decay * sr)),
+    kg: Math.exp(-1 / (0.5 * decay * sr)),
+    env: 1,
+  }));
+  const pole = (hz) => 1 - Math.exp((-2 * Math.PI * hz) / sr);
+  const aHp = noise.hp ? pole(noise.hp) : 0;
+  const aLp = noise.lp ? pole(noise.lp) : 1;
+  const kN = Math.exp(-1 / (noise.decay * sr));
+  const kicks = new Map(crackle.map(([at, amp]) => [Math.round(at * sr), amp * noise.amp]));
+  const norm = drive ? Math.tanh(drive) : 1;
+  const fadeIn = 0.0002 * sr;
+  const fadeOut = 0.004 * sr;
+  let hpS = 0;
+  let lpS = 0;
+  let envN = noise.amp;
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    let tone = 0;
+    for (const v of vs) {
+      tone += v.amp * v.env * Math.sin(v.ph);
+      v.ph += v.w;
+      v.w = v.wEnd + (v.w - v.wEnd) * v.kg;
+      v.env *= v.k;
+    }
+    if (drive) tone = Math.tanh(tone * drive) / norm;
+    const x = rand() * 2 - 1;
+    hpS += aHp * (x - hpS);
+    lpS += aLp * ((aHp ? x - hpS : x) - lpS);
+    if (kicks.has(i)) envN += kicks.get(i);
+    const y = (tone + lpS * envN) * Math.min(1, i / fadeIn, (n - 1 - i) / fadeOut);
+    envN *= kN;
+    out[i] = y;
+    peak = Math.max(peak, Math.abs(y));
+  }
+  for (let i = 0; i < n; i++) out[i] /= peak || 1;
+  return out;
+}
+
+/** A dry wooden snap, like a stick breaking: a rim-click core, a short woody
+ * ring and a crack on top. */
+export const SNAP = {
+  len: 0.12,
+  modes: [
+    [520, 0.34, 0.008, 0.92],
+    [1760, 0.5, 0.009],
+    [2700, 0.32, 0.016],
+    [4300, 0.12, 0.005],
+    [180, 0.16, 0.012, 0.85],
+  ],
+  drive: 1.6,
+  noise: { amp: 1.1, decay: 0.004, hp: 2000, lp: 12000 },
+  crackle: [
+    [0.0021, 0.5],
+    [0.0054, 0.22],
+  ],
+};
+
+/** The same stick, muffled: no crack, lower, dead. For a tap with no note.
+ * Kept above ~250 Hz so phone and laptop speakers still play it. */
+export const DUD = {
+  len: 0.13,
+  modes: [
+    [260, 0.45, 0.02, 0.8],
+    [520, 0.4, 0.013],
+    [950, 0.18, 0.006],
+  ],
+  noise: { amp: 0.5, decay: 0.008, lp: 1200 },
+};
+
+const retune = (p, r) => ({ ...p, modes: p.modes.map(([hz, ...rest]) => [hz * r, ...rest]) });
+
 export class AudioEngine {
   constructor() {
     this.ctx = null;
     this.offset = null; // heard - perf/1000
     this.ready = false;
-    this.vol = { metronome: 0.8, music: 0.8 };
+    this.vol = { metronome: 0.8, taps: 0.8 };
+    this._lastSnap = -1;
   }
 
   init() {
@@ -52,6 +145,20 @@ export class AudioEngine {
     this.sfxBus = ctx.createGain();
     this.sfxBus.gain.value = 0.7;
     this.sfxBus.connect(this.bus);
+    this.tapBus = ctx.createGain();
+    this.tapBus.connect(this.bus);
+
+    // a few takes of each tap sound, slightly apart, so repeats don't sound
+    // like a machine
+    const sr = ctx.sampleRate;
+    const take = (preset, r) => {
+      const data = renderHit(sr, retune(preset, r));
+      const b = ctx.createBuffer(1, data.length, sr);
+      b.copyToChannel(data, 0);
+      return b;
+    };
+    this._snaps = [0.97, 0.99, 1.01, 1.03].map((r) => take(SNAP, r));
+    this._duds = [0.98, 1.02].map((r) => take(DUD, r));
 
     // a gentle low-pass on the pad so it sits underneath everything
     this.padBus = ctx.createGain();
@@ -61,7 +168,6 @@ export class AudioEngine {
     this.padFilter.Q.value = 0.4;
     this.padBus.connect(this.padFilter).connect(this.musicBus);
 
-    this._noise = this._noiseBuffer(0.5);
     this.applyVolumes();
     this.ready = true;
     return ctx;
@@ -71,7 +177,9 @@ export class AudioEngine {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     this.metroBus.gain.setTargetAtTime(this.vol.metronome * 0.9, t, 0.02);
-    this.musicBus.gain.setTargetAtTime(this.vol.music, t, 0.02);
+    // taps make either the snap or, with Melody on, the notes and chords
+    this.tapBus.gain.setTargetAtTime(this.vol.taps, t, 0.02);
+    this.musicBus.gain.setTargetAtTime(this.vol.taps, t, 0.02);
   }
 
   async resume() {
@@ -226,30 +334,32 @@ export class AudioEngine {
     }
   }
 
-  /** Muted knock for a tap where there is nothing to play. */
-  thud(when = 0) {
+  /** Play a rendered one-shot now, nudged a little in pitch and level. */
+  _oneShot(buffer, gain) {
     const ctx = this.ctx;
-    when = Math.max(when, ctx.currentTime);
-    const o = ctx.createOscillator();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(170, when);
-    o.frequency.exponentialRampToValueAtTime(70, when + 0.09);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = 0.985 + Math.random() * 0.03;
     const g = ctx.createGain();
-    this._env(g, when, 0.32, 0.002, 0.12);
-    o.connect(g).connect(this.sfxBus);
-    o.start(when);
-    o.stop(when + 0.16);
+    g.gain.value = gain * (0.94 + Math.random() * 0.12);
+    src.connect(g).connect(this.tapBus);
+    src.start();
+  }
 
-    const n = ctx.createBufferSource();
-    n.buffer = this._noise;
-    const f = ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = 900;
-    const gn = ctx.createGain();
-    this._env(gn, when, 0.12, 0.001, 0.05);
-    n.connect(f).connect(gn).connect(this.sfxBus);
-    n.start(when);
-    n.stop(when + 0.08);
+  /** The tap sound: a dry wooden snap. vel 1 for a dead-on hit, less for loose ones. */
+  snap(vel = 1) {
+    if (!this.ready) return;
+    let i;
+    do i = (Math.random() * this._snaps.length) | 0;
+    while (i === this._lastSnap);
+    this._lastSnap = i;
+    this._oneShot(this._snaps[i], 0.5 * vel);
+  }
+
+  /** A muffled knock for a tap where there is no note. */
+  dud() {
+    if (!this.ready) return;
+    this._oneShot(this._duds[(Math.random() * this._duds.length) | 0], 0.4);
   }
 
   /** Tiny UI blip. */
@@ -276,14 +386,6 @@ export class AudioEngine {
   }
 
   // ---- buffers -------------------------------------------------------------
-  _noiseBuffer(sec) {
-    const ctx = this.ctx;
-    const b = ctx.createBuffer(1, Math.floor(ctx.sampleRate * sec), ctx.sampleRate);
-    const d = b.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    return b;
-  }
-
   _impulse(sec, decay) {
     const ctx = this.ctx;
     const rate = ctx.sampleRate;

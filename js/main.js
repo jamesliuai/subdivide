@@ -87,8 +87,15 @@ function unlock() {
 
 function applyVolumes() {
   audio.vol.metronome = S.metronomeVol;
-  audio.vol.music = S.music;
+  audio.vol.taps = S.tapVol;
   audio.applyVolumes();
+}
+
+/** What a tap sounds like with the current settings. */
+function previewTap() {
+  if (!audio.ready) return;
+  if (S.melody) audio.pluck(72, 0, 0.7, 0.4);
+  else audio.snap();
 }
 
 // ---------------------------------------------------------------------------
@@ -458,7 +465,8 @@ function onGameEnd(result) {
   } else rec = store.recordChapter(result.chapter.id, result);
   setScreen('results');
   renderResults(result, rec);
-  audio.flourish(result.chart.harmony.key, result.mode === 'flow' ? 0.8 : result.accuracy);
+  // the closing arpeggio is music too, so it only plays with Melody on
+  if (S.melody) audio.flourish(result.chart.harmony.key, result.mode === 'flow' ? 0.8 : result.accuracy);
 }
 
 function renderResults(r, rec) {
@@ -622,10 +630,10 @@ function bindSettings() {
       S[key] = inp.type === 'checkbox' ? inp.checked : +inp.value;
       store.save();
       unlock();
-      if (key === 'metronomeVol' || key === 'music' || key === 'metronome') {
+      if (key === 'metronomeVol' || key === 'metronome' || key === 'tapVol' || key === 'melody') {
         applyVolumes();
         if (key === 'metronomeVol' && audio.ctx) audio.click(audio.now + 0.01, 2, 1);
-        if (key === 'music' && audio.ctx) audio.pluck(72, 0, 0.7, 0.4);
+        if (key === 'tapVol' || key === 'melody') previewTap();
       }
       if (key === 'spacing') game.updateScale();
       if (key === 'reducedMotion') game.reduced = S.reducedMotion;

@@ -5,7 +5,8 @@ const KEY = 'subdivide.v1';
 export const DEFAULT_SETTINGS = {
   metronome: true,
   metronomeVol: 0.8,
-  music: 0.8,
+  tapVol: 0.8,
+  melody: false, // taps play the notes as a melody, with chords under them
   subdivide: false,
   guides: true,
   inputOffset: 0, // ms; positive = you tend to tap late
@@ -37,6 +38,9 @@ class Store {
       lastChapter: d.lastChapter ?? 0,
       plays: d.plays || 0,
     };
+    // `music` was a volume for the melody, from before taps made their own
+    // sound. Everyone starts on the snap; Melody is a setting now.
+    delete this.data.settings.music;
     if (d.settings === undefined && typeof matchMedia !== 'undefined') {
       this.data.settings.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
