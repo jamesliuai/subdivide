@@ -723,6 +723,27 @@ input:focus-visible {
   font-weight: 800;
   letter-spacing: -0.055em;
   font-variant-numeric: tabular-nums;
+  transform-origin: 0 80%;
+}
+
+/* a new best: green as it counts past the old one, with a kick */
+.r-acc.pb {
+  color: var(--green);
+}
+
+.r-acc.pb small {
+  color: inherit;
+  opacity: 0.55;
+}
+
+.r-acc.pop {
+  animation: pb-pop 0.55s var(--snap);
+}
+
+@keyframes pb-pop {
+  from {
+    transform: scale(1.09);
+  }
 }
 
 .r-acc small {
@@ -740,11 +761,54 @@ input:focus-visible {
 }
 
 .r-best {
-  min-height: 22px;
-  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-height: 31px;
+  margin-top: 12px;
   font-size: 16px;
-  font-weight: 600;
-  color: var(--green);
+}
+
+.pb-tag {
+  padding: 4px 10px 5px;
+  background: var(--green);
+  color: var(--bg);
+  font-weight: 700;
+  transform-origin: 0 50%;
+  animation: pb-stamp 0.5s var(--snap) both;
+}
+
+.pb-was {
+  color: var(--ink-2);
+  animation: fade-in 0.4s var(--ease) 0.15s both;
+}
+
+.r-best.still > * {
+  animation: none;
+}
+
+@keyframes pb-stamp {
+  from {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+.pb-burst {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pb-burst svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  fill: currentColor;
+  will-change: transform, opacity;
 }
 
 .r-stats {

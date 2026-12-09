@@ -635,7 +635,7 @@ export class AudioEngine {
 
   /** Play a rendered one-shot now, nudged a little in pitch, level and place,
    * like different keys on a keyboard. */
-  _oneShot(buffer, gain) {
+  _oneShot(buffer, gain, when = 0) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
@@ -649,19 +649,33 @@ export class AudioEngine {
       out = out.connect(pan);
     }
     out.connect(this.tapBus);
-    src.start();
+    src.start(when);
   }
 
   /** A tap on a note, in one of the TAPS sounds. vel 1 for a dead-on hit, less
-   * for looser ones. */
-  tap(kind, vel = 1) {
+   * for looser ones. `when` (ctx time) schedules it; 0 plays it now. */
+  tap(kind, vel = 1, when = 0) {
     if (!this.ready) return;
     const t = this.takes(kind);
     let i;
     do i = (Math.random() * t.hits.length) | 0;
     while (i === t.last);
     t.last = i;
-    this._oneShot(t.hits[i], t.p.gain * vel);
+    this._oneShot(t.hits[i], t.p.gain * vel, when);
+  }
+
+  /** A drummer's "ta-ka-DUM" in the tap sound, for a new best: two quick grace
+   * notes into an accent heard at ctx time `at`. Any already gone are left out. */
+  fill(kind, at) {
+    if (!this.ready || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    for (const [dt, vel] of [
+      [-0.15, 0.5],
+      [-0.075, 0.66],
+      [0, 1],
+    ]) {
+      if (at + dt >= now) this.tap(kind, vel, at + dt);
+    }
   }
 
   /** A tap with no note: the same sound, muffled. Melody taps get the wood's. */

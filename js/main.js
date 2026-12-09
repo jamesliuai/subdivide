@@ -108,6 +108,7 @@ function setScreen(name) {
   ui.screen = name;
   document.body.dataset.screen = name;
   for (const id of ['menu', 'pause', 'results']) $('#' + id).classList.toggle('on', id === name);
+  if (name !== 'results') $('#pb-burst').replaceChildren(); // no noteheads raining on the next round
   if (name === 'pause' || name === 'results') pick(0, { sound: false });
   else if (name === 'menu') $('#menu').focus({ preventScroll: true }); // so Tab starts from the top of the menu
   else document.activeElement?.blur?.(); // nothing left focused behind the score
@@ -550,8 +551,104 @@ function onGameEnd(result) {
   } else rec = store.recordChapter(result.chapter.id, result);
   setScreen('results');
   renderResults(result, rec);
-  // the closing arpeggio is music too, so it only plays with Melody on
-  if (S.tapSound === 'melody') audio.flourish(result.chart.harmony.key, result.mode === 'flow' ? 0.8 : result.accuracy);
+  // the closing arpeggio is music too, so it only plays with Melody on;
+  // a new best gets the whole run of it
+  const quality = rec.improved && rec.prev ? 1 : result.mode === 'flow' ? 0.8 : result.accuracy;
+  if (S.tapSound === 'melody') audio.flourish(result.chart.harmony.key, quality);
+}
+
+/** What a new best beat, in the score's units, and how to say so; null when
+ * it isn't one. A first play has nothing to beat, so it isn't. */
+function newBest(r, rec) {
+  const prev = rec.prev;
+  if (!rec.improved || !prev) return null;
+  if (r.mode === 'flow') {
+    const by = r.flow.bars - prev.bars;
+    return { from: prev.bars, text: `Beat ${prev.bars} bars by ${by}` };
+  }
+  const was = (prev.acc * 100).toFixed(1);
+  const by = (r.accuracy - prev.acc) * 100;
+  if (by >= 0.05) return { from: prev.acc * 100, text: `Beat ${was}% by ${by.toFixed(1)}` };
+  // a chapter also counts the same accuracy at a faster tempo
+  if (r.mode === 'chapter' && r.bpm > prev.bpm) {
+    const beat = r.chart.meter.compound ? '♩.' : '♩';
+    return { from: prev.acc * 100, text: `Matched ${was}%, now at ${beat} = ${r.bpm}` };
+  }
+  return { from: prev.acc * 100, text: `Beat ${was}% by a hair` };
+}
+
+// The moment the count-up passes your old best: the score turns green with a
+// kick, noteheads spray out of it, a "New best" tag stamps down and the tap
+// sound plays a little fill, timed so its accent lands on the kick.
+
+function celebrate(pb) {
+  const acc = $('#r-acc');
+  const best = $('#r-best');
+  acc.classList.add('pb');
+  best.innerHTML = `<span class="pb-tag">New best</span><span class="pb-was">${pb.text}</span>`;
+  best.classList.toggle('still', S.reducedMotion);
+  if (S.reducedMotion) return;
+  acc.classList.remove('pop');
+  void acc.offsetWidth;
+  acc.classList.add('pop');
+  burst(acc.getBoundingClientRect());
+}
+
+const NOTE_SHAPES = [
+  // a notehead, a quarter and an eighth, drawn like the meter's notehead
+  ['0 0 20 16', '<ellipse cx="10" cy="8" rx="7.6" ry="5.4" transform="rotate(-22 10 8)"/>'],
+  ['0 0 24 44', '<ellipse cx="9" cy="36" rx="7.6" ry="5.4" transform="rotate(-22 9 36)"/><rect x="14.5" y="4" width="2" height="31"/>'],
+  [
+    '0 0 24 44',
+    '<ellipse cx="9" cy="36" rx="7.6" ry="5.4" transform="rotate(-22 9 36)"/><rect x="14.5" y="4" width="2" height="31"/><path d="M16.5 4c.6 6.2 7.6 8.4 5.4 18.4.1-5.6-2.6-8.6-5.4-9.6z"/>',
+  ],
+];
+const NOTE_COLOURS = ['var(--green)', 'var(--green)', 'var(--great)', 'var(--ink)'];
+
+/** Throw a handful of notes up out of `rect`, to fall away under gravity. */
+function burst(rect) {
+  const layer = $('#pb-burst');
+  layer.replaceChildren();
+  const k = clamp(rect.height / 150, 0.55, 1.2); // smaller score, smaller throw
+  const g = 2600 * k;
+  const STEPS = 16;
+  for (let n = 0; n < 18; n++) {
+    const [box, body] = NOTE_SHAPES[n % 3 === 0 ? 0 : n % 3 === 1 ? 1 : Math.random() < 0.5 ? 2 : 0];
+    const [, , bw, bh] = box.split(' ').map(Number);
+    const h = (bh === 16 ? 13 + Math.random() * 6 : 34 + Math.random() * 12) * k;
+    const w = (h * bw) / bh;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', box);
+    svg.setAttribute('width', w.toFixed(1));
+    svg.setAttribute('height', h.toFixed(1));
+    svg.style.color = NOTE_COLOURS[(Math.random() * NOTE_COLOURS.length) | 0];
+    svg.innerHTML = body;
+    layer.append(svg);
+
+    const x0 = rect.left + rect.width * (0.1 + 0.75 * Math.random()) - w / 2;
+    const y0 = rect.top + rect.height * 0.45 - h / 2;
+    const a = ((-90 + (Math.random() - 0.5) * 120) * Math.PI) / 180;
+    const v = (560 + Math.random() * 520) * k;
+    const vx = Math.cos(a) * v;
+    const vy = Math.sin(a) * v;
+    const r0 = (Math.random() - 0.5) * 50;
+    const spin = (Math.random() - 0.5) * 600;
+    const dur = 0.95 + Math.random() * 0.5;
+    const frames = [];
+    for (let i = 0; i <= STEPS; i++) {
+      const f = i / STEPS;
+      const t = f * dur;
+      const x = x0 + vx * t;
+      const y = y0 + vy * t + 0.5 * g * t * t;
+      const s = Math.min(1, 0.3 + 7 * t);
+      frames.push({
+        transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) rotate(${(r0 + spin * t).toFixed(1)}deg) scale(${s.toFixed(3)})`,
+        opacity: f < 0.55 ? 1 : 1 - (f - 0.55) / 0.45,
+      });
+    }
+    const anim = svg.animate(frames, { duration: dur * 1000, delay: Math.random() * 50, fill: 'both' });
+    anim.onfinish = () => svg.remove();
+  }
 }
 
 function renderResults(r, rec) {
@@ -562,18 +659,35 @@ function renderResults(r, rec) {
   else $('#r-head').textContent = `Chapter ${r.chapter.num}, ${r.chapter.name} · ${r.chart.meter.key} · ${beat} = ${r.bpm}`;
 
   const accEl = $('#r-acc');
+  const bestEl = $('#r-best');
+  accEl.classList.remove('pb', 'pop');
+  bestEl.replaceChildren();
+  $('#pb-burst').replaceChildren();
+  const pb = newBest(r, rec);
   const target = isFlow ? r.flow.bars : r.accuracy * 100;
+  // a new best counts up a little slower, and celebrates as it passes the old
+  // one (once the screen has faded in, if that's sooner)
+  const dur = pb ? 1300 : 900;
+  let at = Infinity;
+  if (pb) {
+    const pass = pb.from >= target ? 1 : 1 - Math.pow(1 - pb.from / target, 1 / 4); // inverse of outQuart
+    at = Math.max(pass * dur, 380);
+  }
   const t0 = performance.now();
+  if (pb && S.tapSound !== 'melody') audio.fill(S.tapSound, audio.heardAt(t0 + at));
   const tick = (now) => {
-    const p = clamp((now - t0) / 900, 0, 1);
+    const p = clamp((now - t0) / dur, 0, 1);
     const v = target * ease.outQuart(p);
     accEl.innerHTML = isFlow ? `${Math.round(v)}<small> bars</small>` : `${v.toFixed(1)}<small>%</small>`;
-    if (p < 1 && ui.screen === 'results') requestAnimationFrame(tick);
+    if (now - t0 >= at) {
+      at = Infinity;
+      celebrate(pb);
+    }
+    if ((p < 1 || at < Infinity) && ui.screen === 'results') requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
 
   $('#r-grade').textContent = isFlow ? '' : GRADES.find(([min]) => r.accuracy >= min)[1];
-  $('#r-best').textContent = rec.improved && rec.prev ? 'New best' : '';
 
   const c = r.counts;
   const th = game.theme;
